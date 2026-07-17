@@ -160,7 +160,11 @@ class TranslationProcessorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.title, 'Translated title')
         self.assertTrue(result.html.startswith('<p>Original title</p><p>Hallo</p>'))
         self.assertLess(result.html.index('<p>Hallo</p>'), result.html.index('<hr>'))
-        self.assertGreater(result.html.rindex('<p>Hello</p>'), result.html.index('<hr>'))
+        self.assertLess(result.html.index('<hr>'), result.html.index('<blockquote expandable>'))
+        self.assertIn(
+            '<hr><blockquote expandable><p>Hello</p>',
+            result.html,
+        )
         self.assertEqual(result.html.count('print("Hello")'), 2)
         self.assertEqual(result.html.count('href="https://example.com"'), 2)
         self.assertNotIn('translate="no"', result.html)

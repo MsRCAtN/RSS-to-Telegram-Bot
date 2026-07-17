@@ -89,7 +89,16 @@ async def __norm_callback(response: aiohttp.ClientResponse, decode: bool = False
         if max_size is None:
             body = await response.read()
         elif max_size > 0:
-            body = await response.content.read(max_size)
+            chunks = []
+            remaining = max_size
+            while remaining > 0:
+                # StreamReader.read(n) returns currently buffered data and may return fewer than n bytes before EOF.
+                chunk = await response.content.read(remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            body = b''.join(chunks)
         if decode and body:
             xml_header = body.split(b'\n', 1)[0]
             if xml_header.startswith(b'<?xml') and b'?>' in xml_header and b'encoding' in xml_header:

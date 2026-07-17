@@ -1,6 +1,6 @@
 # Per-subscription Content Translation
 
-RSStT can add a translated copy of each post to selected subscriptions. The translated title is used as the post title. The original title appears on the next line as regular body text, followed by the translated body, a separator, and the original body. Links, supported formatting, media, and code blocks continue through the existing formatter.
+RSStT can add a translated copy of each post to selected subscriptions. The translated title is used as the post title. The original title appears on the next line as regular body text, followed by the translated body, a separator, and the original body in a Telegram expandable blockquote. The translated body retains links and supported formatting. Telegram permits only selected formatting entities inside blockquotes, so nested blockquotes, links, and code formatting in the collapsed original are rendered as plain text.
 
 ## Configure the bot
 

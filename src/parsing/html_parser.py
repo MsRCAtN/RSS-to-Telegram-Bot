@@ -161,7 +161,10 @@ class Parser:
             quote.strip()
             if quote.is_empty():
                 return None
-            return Blockquote(quote)
+            return Blockquote(
+                quote,
+                param='expandable' if soup.has_attr('expandable') else None,
+            )
 
         if tag == 'q':
             quote = await self._parse_item(soup.children)

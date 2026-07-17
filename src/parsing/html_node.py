@@ -229,8 +229,9 @@ class Strike(TagWithoutParam):
     tag = 's'
 
 
-class Blockquote(TagWithoutParam):
+class Blockquote(TagWithOptionalParam):
     tag = 'blockquote'
+    attr = 'expandable'
 
 
 class Code(TagWithOptionalParam):

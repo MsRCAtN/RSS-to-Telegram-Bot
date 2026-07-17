@@ -19,9 +19,18 @@ from typing import Optional, Final
 from collections.abc import Sequence
 
 from contextlib import suppress
-from telethon.extensions.html import parse
+from telethon.extensions.html import HTMLToTelegramParser
 from telethon.helpers import strip_text, add_surrogate, del_surrogate
-from telethon.tl.types import TypeMessageEntity
+from telethon.tl.types import (
+    MessageEntityBlockquote,
+    MessageEntityBold,
+    MessageEntityCustomEmoji,
+    MessageEntityItalic,
+    MessageEntitySpoiler,
+    MessageEntityStrike,
+    MessageEntityUnderline,
+    TypeMessageEntity,
+)
 
 from .utils import surrogate_len, copy_entity, copy_entities, merge_contiguous_entities, filter_entities_by_range
 
@@ -37,6 +46,69 @@ SEPARATORS: Final[Sequence[str]] = (
     ' ', '\xa0',
     '',
 )
+_COLLAPSED_BLOCKQUOTE_NESTABLE_ENTITIES = (
+    MessageEntityBold,
+    MessageEntityItalic,
+    MessageEntityUnderline,
+    MessageEntityStrike,
+    MessageEntitySpoiler,
+    MessageEntityCustomEmoji,
+)
+
+
+class RSStTHTMLToTelegramParser(HTMLToTelegramParser):
+    """Preserve the collapsed flag that Telethon's HTML parser omits."""
+
+    def handle_starttag(self, tag, attrs):
+        was_building_entity = tag in self._building_entities
+        super().handle_starttag(tag, attrs)
+        if (
+                tag == 'blockquote'
+                and not was_building_entity
+                and any(name == 'expandable' for name, _ in attrs)
+        ):
+            self._building_entities[tag].collapsed = True
+
+
+def parse(html: str) -> tuple[str, list[TypeMessageEntity]]:
+    if not html:
+        return html, []
+
+    parser = RSStTHTMLToTelegramParser()
+    parser.feed(add_surrogate(html))
+    text = strip_text(parser.text, parser.entities)
+    parser.entities.reverse()
+    parser.entities.sort(key=lambda entity: entity.offset)
+    return del_surrogate(text), parser.entities
+
+
+def _filter_collapsed_blockquote_entities(
+        entities: Sequence[TypeMessageEntity],
+) -> list[TypeMessageEntity]:
+    """Drop entity types Telegram forbids inside collapsed blockquotes."""
+    collapsed_blockquotes = [
+        entity
+        for entity in entities
+        if isinstance(entity, MessageEntityBlockquote) and entity.collapsed
+    ]
+    if not collapsed_blockquotes:
+        return list(entities)
+
+    def is_within_collapsed_blockquote(entity: TypeMessageEntity) -> bool:
+        return any(
+            blockquote.offset <= entity.offset
+            and entity.offset + entity.length <= blockquote.offset + blockquote.length
+            for blockquote in collapsed_blockquotes
+        )
+
+    return [
+        entity
+        for entity in entities
+        if (
+                isinstance(entity, (MessageEntityBlockquote, *_COLLAPSED_BLOCKQUOTE_NESTABLE_ENTITIES))
+                or not is_within_collapsed_blockquote(entity)
+        )
+    ]
 
 
 def get_plain_text_length(html: str) -> int:
@@ -172,6 +244,7 @@ def html_to_telegram_split(
         length_limit_tail: int = 4096,
 ) -> list[tuple[str, list[TypeMessageEntity]]]:
     full_text, all_entities = parse(html)
+    all_entities = _filter_collapsed_blockquote_entities(all_entities)
     return text_and_format_entities_split(full_text, all_entities, length_limit_head, head_count, length_limit_tail)
 
 

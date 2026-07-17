@@ -298,7 +298,7 @@ class TranslationProcessor(Processor[TranslationConfig]):
         if content.html.strip():
             if output_parts:
                 output_parts.append('<hr>')
-            output_parts.append(content.html)
+            output_parts.append(f'<blockquote expandable>{content.html}</blockquote>')
 
         return PostContent(
             html=''.join(output_parts),
