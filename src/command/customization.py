@@ -25,6 +25,8 @@ from .utils import command_gatekeeper, parse_customization_callback_data, parse_
     escape_html, parse_command_get_sub_or_user_and_param, get_callback_tail
 from .. import db, env
 from ..i18n import i18n
+from ..processors.models import ProcessorConfigError
+from ..processors.runtime import translation_available
 
 
 @command_gatekeeper(only_manager=False)
@@ -99,6 +101,42 @@ async def callback_set(
     )
     if sub_or_user is None:
         await event.edit(i18n[lang]['subscription_not_exist'])
+        return
+
+    if action == 'translation' and not set_user_default:
+        translation_config = inner.customization.get_translation_config(sub_or_user)
+        if param is not None:
+            if param == 'toggle':
+                target_lang = (
+                    None
+                    if translation_config
+                    else inner.customization.DEFAULT_TRANSLATION_TARGET_LANG
+                )
+            elif isinstance(param, str):
+                target_lang = param
+            else:
+                await event.answer(i18n[lang]['translation_target_invalid'], alert=True)
+                return
+
+            if target_lang and not translation_available:
+                await event.answer(i18n[lang]['translation_unavailable'], alert=True)
+                return
+            try:
+                await inner.customization.set_sub_translation(sub_or_user, target_lang)
+            except ProcessorConfigError:
+                await event.answer(i18n[lang]['translation_target_invalid'], alert=True)
+                return
+            translation_config = inner.customization.get_translation_config(sub_or_user)
+
+        msg = (
+            i18n[lang]['translation_settings_enabled_html'] % escape_html(translation_config.target_lang)
+            if translation_config
+            else i18n[lang]['translation_settings_disabled']
+        )
+        buttons = await inner.customization.get_set_translation_buttons(
+            sub_or_user, lang=lang, page=page, tail=callback_tail,
+        )
+        await event.edit(msg, buttons=buttons, parse_mode='html', link_preview=False)
         return
 
     if (
@@ -212,6 +250,7 @@ async def callback_reset(
         update_interval_flag = True
     sub.length_limit = sub.notify = sub.send_mode = sub.link_preview = sub.display_author = sub.display_media = \
         sub.display_title = sub.display_entry_tags = sub.display_via = sub.style = -100
+    sub.processor_config = None
     await sub.save()
     if update_interval_flag:
         await inner.utils.update_interval(sub)
@@ -260,11 +299,12 @@ async def callback_reset_all(
         sub.interval = None
         sub.length_limit = sub.notify = sub.send_mode = sub.link_preview = sub.display_author = sub.display_media = \
             sub.display_title = sub.display_entry_tags = sub.display_via = sub.style = -100
+        sub.processor_config = None
     await db.Sub.bulk_update(
         subs,
         (
             'interval', 'length_limit', 'notify', 'send_mode', 'link_preview', 'display_author', 'display_media',
-            'display_title', 'display_entry_tags', 'display_via', 'style',
+            'display_title', 'display_entry_tags', 'display_via', 'style', 'processor_config',
         )
     )
     for task in tasks:
@@ -501,6 +541,52 @@ async def cmd_set_hashtags(
             ),
             await inner.customization.get_sub_info(sub, lang=lang),
         )),
+        buttons=(Button.inline(i18n[lang]['other_settings_button'], data=f'set={sub.id}' + callback_tail),),
+        parse_mode='html',
+        link_preview=False,
+    )
+
+
+@command_gatekeeper(only_manager=False)
+async def cmd_set_translation(
+        event: TypeEventMsgHint,
+        *_,
+        lang: Optional[str] = None,
+        chat_id: Optional[int] = None,
+        **__,
+):
+    chat_id = chat_id or event.chat_id
+    callback_tail = get_callback_tail(event, chat_id)
+    sub, target_lang = await parse_command_get_sub_or_user_and_param(event.raw_text, chat_id, max_split=2)
+    if not sub:
+        await event.respond(i18n[lang]['permission_denied_no_direct_use'] % '/set')
+        return
+    if not target_lang:
+        await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
+        return
+
+    target_lang = target_lang.strip()
+    if not target_lang:
+        await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
+        return
+    if target_lang.lower() in {'off', 'disable', 'none'}:
+        await inner.customization.set_sub_translation(sub, None)
+        success_message = i18n[lang]['set_translation_success_cleared']
+    else:
+        if not translation_available:
+            await event.respond(i18n[lang]['translation_unavailable'])
+            return
+        try:
+            await inner.customization.set_sub_translation(sub, target_lang)
+        except ProcessorConfigError:
+            await event.respond(i18n[lang]['translation_target_invalid'])
+            return
+        config = inner.customization.get_translation_config(sub)
+        assert config is not None
+        success_message = i18n[lang]['set_translation_success_html'] % escape_html(config.target_lang)
+
+    await event.respond(
+        '\n\n'.join((success_message, await inner.customization.get_sub_info(sub, lang=lang))),
         buttons=(Button.inline(i18n[lang]['other_settings_button'], data=f'set={sub.id}' + callback_tail),),
         parse_mode='html',
         link_preview=False,

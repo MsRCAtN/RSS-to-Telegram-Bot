@@ -4,6 +4,7 @@
 
 ### 亮点
 
+- **按订阅翻译正文**: Bot 管理员可配置 DeepL 或 Google `translateHtml` 接口，用户可为指定订阅启用保留 HTML 格式的双语正文翻译。翻译失败时发送原文。
 - **支持 Python 3.13**: 正式支持 Python 3.13。官方 Docker 镜像现在也基于 Python 3.13。
 
 ### 增强

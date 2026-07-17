@@ -27,6 +27,8 @@ from ...i18n import i18n
 from .utils import arrange_grid, update_interval, activate_or_deactivate_sub, formatting_time, logger, \
     construct_hashtags
 from ...parsing.utils import escape_hashtags
+from ...processors.models import ProcessorConfigError, TranslationConfig, parse_processor_config
+from ...processors.runtime import translation_available
 
 SUB_OPTIONS_EXHAUSTIVE_VALUES = {
     "notify": (1, 0),
@@ -41,10 +43,25 @@ SUB_OPTIONS_EXHAUSTIVE_VALUES = {
 }
 
 FALLBACK_TO_USER_DEFAULT_EMOJI = "↩️"
+DEFAULT_TRANSLATION_TARGET_LANG = 'ZH-HANS'
+TRANSLATION_TARGET_LANGS = (
+    'ZH-HANS', 'ZH-HANT', 'EN',
+    'JA', 'KO', 'DE',
+    'FR', 'ES', 'RU',
+    'PT', 'IT', 'TR',
+)
 
 
 class TooManyHashtagsError(ValueError):
     pass
+
+
+def get_translation_config(sub: db.Sub) -> Optional[TranslationConfig]:
+    try:
+        config = parse_processor_config(sub.processor_config)
+    except ProcessorConfigError:
+        return None
+    return config if isinstance(config, TranslationConfig) else None
 
 
 async def get_sub_info(sub: db.Sub,
@@ -52,14 +69,21 @@ async def get_sub_info(sub: db.Sub,
                        additional_guide: bool = False) -> str:
     if not isinstance(sub.feed, db.Feed):
         await sub.fetch_related('feed')
+    translation_config = get_translation_config(sub)
     return (
             f"<b>{i18n[lang]['subscription_info']}</b>\n\n"
             f"{i18n[lang]['feed_title']}: {sub.feed.title}\n"
             f"{i18n[lang]['feed_url']}: {sub.feed.link}"
-            + ('\n\n' if sub.title or sub.tags else '')
+            + ('\n\n' if sub.title or sub.tags or translation_config else '')
             + (f"{i18n[lang]['subscription_title']}: {sub.title}" if sub.title else '')
             + ('\n' if sub.title and sub.tags else '')
             + (f"{i18n[lang]['hashtags']}: {construct_hashtags(sub.tags)}" if sub.tags else '')
+            + (
+                ('\n' if sub.title or sub.tags else '')
+                + f"{i18n[lang]['translation']}: {translation_config.target_lang}"
+                if translation_config
+                else ''
+            )
             + (f"\n\n{i18n[lang]['default_emoji_header_description'] % (FALLBACK_TO_USER_DEFAULT_EMOJI,)}"
                if additional_guide else '')
             + (f"\n\n{i18n[lang]['read_formatting_settings_guidebook_html']}"
@@ -93,7 +117,8 @@ async def get_customization_buttons(sub_or_user: Union[db.Sub, db.User],
         display_entry_tags_d = sub_or_user.display_entry_tags == -100
         style_d = sub_or_user.style == -100
         all_default = all((interval_d, length_limit_d, notify_d, send_mode_d, link_preview_d, display_media_d,
-                           display_author_d, display_via_d, display_title_d, display_entry_tags_d, style_d))
+                           display_author_d, display_via_d, display_title_d, display_entry_tags_d, style_d)) \
+            and sub_or_user.processor_config is None
     interval = sub_or_user.user.interval if interval_d else sub_or_user.interval
     length_limit = sub_or_user.user.length_limit if length_limit_d else sub_or_user.length_limit
     notify = sub_or_user.user.notify if notify_d else sub_or_user.notify
@@ -105,6 +130,7 @@ async def get_customization_buttons(sub_or_user: Union[db.Sub, db.User],
     display_title = sub_or_user.user.display_title if display_title_d else sub_or_user.display_title
     display_entry_tags = sub_or_user.user.display_entry_tags if display_entry_tags_d else sub_or_user.display_entry_tags
     style = sub_or_user.user.style if style_d else sub_or_user.style
+    translation_config = None if is_user else get_translation_config(sub_or_user)
     buttons = (
         (
             Button.inline(
@@ -284,9 +310,61 @@ async def get_customization_buttons(sub_or_user: Union[db.Sub, db.User],
                 same_peer=True,
             ),
         ),
+        None if is_user or not (translation_available or sub_or_user.processor_config) else (
+            Button.inline(
+                f"{i18n[lang]['translation']}: "
+                f"{translation_config.target_lang if translation_config else i18n[lang]['translation_disabled']}",
+                data=f'set={sub_or_user.id},translation|{page}{tail}',
+            ),
+        ),
         (Button.inline(f'{i18n[lang]["cancel"]}', data='cancel'),)
         if is_user
         else (Button.inline(f'< {i18n[lang]["back"]}', data=f'get_set_page|{page}{tail}'),),
+    )
+    return tuple(filter(None, buttons))
+
+
+async def get_set_translation_buttons(sub: db.Sub,
+                                      lang: Optional[str] = None,
+                                      page: Optional[int] = None,
+                                      tail: str = '') -> tuple[tuple[KeyboardButtonCallback, ...], ...]:
+    page = page or 1
+    translation_config = get_translation_config(sub)
+    current_target_lang = translation_config.target_lang if translation_config else None
+    language_buttons = (
+        Button.inline(
+            ('✓ ' if target_lang == current_target_lang else '') + target_lang,
+            data=f'set={sub.id},translation,{target_lang}|{page}{tail}',
+        )
+        for target_lang in TRANSLATION_TARGET_LANGS
+    )
+    buttons = (
+        (
+            Button.inline(
+                i18n[lang][
+                    'translation_disable_button' if translation_config else 'translation_enable_button'
+                ],
+                data=f'set={sub.id},translation,toggle|{page}{tail}',
+            ),
+        ),
+        *arrange_grid(language_buttons, columns=3),
+        (
+            Button.switch_inline(
+                i18n[lang]['set_custom_translation_language_button'],
+                query=(
+                    f'/set_translation {sub.user_id} {sub.id} '
+                    if tail
+                    else f'/set_translation {sub.id} '
+                ),
+                same_peer=True,
+            ),
+        ),
+        (
+            Button.inline(
+                f'< {i18n[lang]["back"]}',
+                data=f'set={sub.id}|{page}{tail}',
+            ),
+        ),
     )
     return tuple(filter(None, buttons))
 
@@ -499,4 +577,13 @@ async def set_sub_hashtags(sub: db.Sub, hashtags: Union[Iterable[str], str, None
     if sub.tags != new_hashtags:
         sub.tags = new_hashtags
         await sub.save()
+    return sub
+
+
+async def set_sub_translation(sub: db.Sub, target_lang: Optional[str]) -> db.Sub:
+    processor_config = TranslationConfig(target_lang).to_dict() if target_lang else None
+    if sub.processor_config == processor_config:
+        return sub
+    sub.processor_config = processor_config
+    await sub.save(update_fields=['processor_config'])
     return sub

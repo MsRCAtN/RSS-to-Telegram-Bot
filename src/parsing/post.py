@@ -22,6 +22,9 @@ from ..errors_collection import MediaSendFailErrors
 from .utils import parse_entry, logger, Enclosure
 from .post_formatter import PostFormatter
 from .message import MessageDispatcher
+from ..processors.models import PostContent
+from ..processors.runtime import processor_service
+from ..processors.service import ProcessorBatch
 
 
 async def get_post_from_entry(entry, feed_title: str, feed_link: str = None) -> 'Post':
@@ -76,6 +79,38 @@ class Post:
             feed_link=self.feed_link,
             enclosures=self.enclosures
         )
+
+    @property
+    def content(self) -> PostContent:
+        return PostContent(html=self.html, title=self.title)
+
+    def with_content(self, content: PostContent) -> 'Post':
+        if content == self.content:
+            return self
+        return Post(
+            html=content.html,
+            title=content.title,
+            feed_title=self.feed_title,
+            link=self.link,
+            author=self.author,
+            tags=self.tags,
+            feed_link=self.feed_link,
+            enclosures=self.enclosures,
+        )
+
+    async def process_according_to_sub(
+            self,
+            sub: db.Sub,
+            processor_batch: Optional[ProcessorBatch] = None,
+            cache_namespace=None,
+    ) -> 'Post':
+        processor_batch = processor_batch or processor_service.create_batch()
+        processed_content = await processor_batch.process(
+            self.content,
+            sub.processor_config,
+            cache_namespace=self.link if cache_namespace is None else cache_namespace,
+        )
+        return self.with_content(processed_content)
 
     async def send_formatted_post_according_to_sub(self, sub: db.Sub):
         if not isinstance(sub.feed, db.User):
@@ -205,4 +240,5 @@ class Post:
                 silent=not user.notify,
                 display_entry_tags=user.display_entry_tags,
             )
-        return await self.send_formatted_post_according_to_sub(sub=sub)
+        processed_post = await self.process_according_to_sub(sub)
+        return await processed_post.send_formatted_post_according_to_sub(sub=sub)

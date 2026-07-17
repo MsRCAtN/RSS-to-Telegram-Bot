@@ -252,6 +252,13 @@ MANAGER_PRIVILEGED: Final = __bool_parser(os.environ.get('MANAGER_PRIVILEGED'))
 
 TELEGRAPH_TOKEN: Final = __list_parser(os.environ.get('TELEGRAPH_TOKEN'))
 
+# The DeepL credential is used only in request headers and must never be logged.
+DEEPL_AUTH_KEY: Final = os.environ.get('DEEPL_AUTH_KEY')
+TRANSLATION_PROVIDER: Final = (os.environ.get('TRANSLATION_PROVIDER') or '').strip().lower() or None
+if TRANSLATION_PROVIDER not in {None, 'deepl', 'google'}:
+    logger.critical('INVALID "TRANSLATION_PROVIDER"! EXPECTED "deepl" OR "google".')
+    exit(1)
+
 MULTIUSER: Final = __bool_parser(os.environ.get('MULTIUSER'), default_value=True)
 
 CRON_SECOND: Final = int(os.environ.get('CRON_SECOND') or 0) % 60

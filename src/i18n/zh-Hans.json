@@ -135,6 +135,8 @@
         "set_custom_title_button": "自定义标题…",
         "set_custom_interval_button": "自定义间隔 (以分钟为单位)…",
         "set_custom_hashtags_button": "自定义 hashtag…",
+        "translation": "正文翻译",
+        "translation_disabled": "未启用",
         "set_interval_prompt": "请选择检查间隔。",
         "set_length_limit_prompt": "请选择长度限制。\n\n如果文章的长度超过限制或无法以单条信息发送，则将经由 Telegraph 发送。\n如果经由 Telegraph 发送失败，则将只发送其标题和来源。",
         "length_limit_only_effective_if_send_mode_auto": "长度限制仅在发送方式为自动时有效。",
@@ -187,6 +189,18 @@
         "set_hashtags_success_html": "订阅的自定义 hashtag 已更改为: ",
         "set_hashtags_success_cleared": "订阅的自定义 hashtag 已清除。",
         "set_hashtags_failure_too_many": "Hashtag 太多，请移除一些后重试。"
+    },
+    "l10n_cmd_set_translation": {
+        "cmd_set_translation_usage_prompt_html": "命令用法: <code>/set_translation 订阅编号 目标语言</code>\n\n目标语言使用当前翻译服务支持的语言代码，例如 <code>ZH-HANS</code> 或 <code>EN-US</code>。使用 <code>off</code> 关闭翻译。",
+        "set_translation_success_html": "已启用双语正文翻译，目标语言: <b>%s</b>。",
+        "set_translation_success_cleared": "已关闭双语正文翻译。",
+        "translation_settings_enabled_html": "翻译已启用，目标语言: <b>%s</b>。\n\n可在下方选择其他目标语言。",
+        "translation_settings_disabled": "翻译未启用。\n\n可直接启用，或在下方选择目标语言。",
+        "translation_enable_button": "启用翻译",
+        "translation_disable_button": "关闭翻译",
+        "set_custom_translation_language_button": "自定义语言代码…",
+        "translation_target_invalid": "目标语言代码不合法。",
+        "translation_unavailable": "此 bot 未配置翻译服务。"
     },
     "l10n_administration": {
         "cmd_test_usage_prompt_html": "命令用法: <code>/test RSS_URL 条目编号起点(可选) 条目编号终点(可选)</code>",

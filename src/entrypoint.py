@@ -185,6 +185,9 @@ async def pre():
     bot.add_event_handler(command.customization.cmd_set_hashtags,
                           events.NewMessage(
                               pattern=inline_query_matcher + construct_remote_command_matcher('/set_hashtags')))
+    bot.add_event_handler(command.customization.cmd_set_translation,
+                          events.NewMessage(
+                              pattern=inline_query_matcher + construct_remote_command_matcher('/set_translation')))
 
     callback_target_matcher = r'(%(?P<target>\+?\d+))?'
     # callback query handler
@@ -223,7 +226,9 @@ async def pre():
     bot.add_event_handler(command.customization.cmd_set_or_callback_get_set_page,
                           events.CallbackQuery(pattern=rf'^get_set_page\|\d+{callback_target_matcher}$'))
     bot.add_event_handler(partial(command.customization.callback_set, set_user_default=False),
-                          events.CallbackQuery(pattern=rf'^set(=\d+(,\w+(,\w+)?)?)?(\|\d+)?{callback_target_matcher}$'))
+                          events.CallbackQuery(
+                              pattern=rf'^set(=\d+(,\w+(,[\w-]+)?)?)?(\|\d+)?{callback_target_matcher}$'
+                          ))
     bot.add_event_handler(partial(command.customization.callback_set, set_user_default=True),
                           events.CallbackQuery(pattern=rf'^set_default(=\w+(,\w+)?)?{callback_target_matcher}$'))
     bot.add_event_handler(command.customization.callback_reset,

@@ -4,6 +4,7 @@
 
 ### Highlights
 
+- **Per-subscription content translation**: Bot managers can configure DeepL or the Google `translateHtml` interface, and users can enable bilingual HTML-preserving translation for selected subscriptions. Translation failures fall back to the original post.
 - **Support Python 3.13**: Officially supports Python 3.13. The official Docker image is now based on Python 3.13 as well.
 
 ### Enhancements

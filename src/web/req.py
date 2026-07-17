@@ -115,6 +115,7 @@ async def request(
         max_size: Optional[int] = None,
         intended_content_type: Optional[str] = None,
         allow_redirects: bool = True,
+        json_data: Optional[object] = None,
 ) -> WebResponse:
     """
     :param method: HTTP method
@@ -126,11 +127,13 @@ async def request(
     :param max_size: maximum size of the response body (in bytes), None=unlimited, 0=ignore response body
     :param intended_content_type: if specified, only return response if the content-type matches
     :param allow_redirects: whether to allow redirects
+    :param json_data: optional JSON-serializable request body
     :return: {url, content, headers, status}
     """
     return await _request(
         method=method, url=url,
         timeout=timeout, semaphore=semaphore, headers=headers, allow_redirects=allow_redirects,
+        json_data=json_data,
         resp_callback=partial(__norm_callback,
                               decode=decode, max_size=max_size, intended_content_type=intended_content_type),
         read_bufsize=min(max_size, DEFAULT_READ_BUFFER_SIZE) if max_size is not None else DEFAULT_READ_BUFFER_SIZE,
@@ -148,6 +151,7 @@ async def _request(
         read_bufsize: int = DEFAULT_READ_BUFFER_SIZE,
         read_until_eof: bool = True,
         allow_redirects: bool = True,
+        json_data: Optional[object] = None,
 ) -> WebResponse:
     if timeout is sentinel:
         timeout = env.HTTP_TIMEOUT
@@ -188,6 +192,7 @@ async def _request(
                     read_bufsize=read_bufsize,
                     read_until_eof=read_until_eof,
                     allow_redirects=allow_redirects,
+                    json=json_data,
             ) as response:
                 async with AiohttpUvloopTransportHotfix(response):
                     status = response.status
@@ -199,7 +204,7 @@ async def _request(
             if not (status0 in STATUSES_PERMANENT_REDIRECT or url_obj0.with_scheme('https') == url_obj1):
                 break  # fail fast
             url_obj = url_obj1  # permanent redirect, update url
-        if auth_header := response.request_info.headers.get('Authorization'):
+        if (auth_header := response.request_info.headers.get('Authorization')) and auth_header.startswith('Basic '):
             auth = aiohttp.helpers.BasicAuth.decode(auth_header)
             url_obj = url_obj.with_user(auth.login or None).with_password(auth.password or None)
         return WebResponse(

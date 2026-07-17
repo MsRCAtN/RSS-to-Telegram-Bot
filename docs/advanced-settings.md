@@ -16,6 +16,8 @@
 | `API_ID`          | [Your Telegram API ID][telegram_api]                           | `1025907`                                                           | (predefined) |
 | `API_HASH`        | [Your Telegram API hash][telegram_api]                         | `452b0359b988148995f22ff0f4229750`                                  | (predefined) |
 | `TELEGRAPH_TOKEN` | Telegraph API access token(s). Get [here][telegraph_api]. [^2] | `1a23b456c78de90f1a23b456c78de90f1a23b456c78de90f1a23b456c78d` [^1] |              |
+| `TRANSLATION_PROVIDER`     | Translation provider: `deepl` or `google`.                    | `google`                                                          | (automatic)  |
+| `DEEPL_AUTH_KEY`           | DeepL API key. Enables per-subscription bilingual translation. | `<your-deepl-api-key>`                                            |              |
 
 [@BotFather]: https://t.me/BotFather
 
@@ -24,6 +26,8 @@
 [telegram_api]: https://core.telegram.org/api/obtaining_api_id
 
 [telegraph_api]: https://api.telegra.ph/createAccount?short_name=RSStT&author_name=Generated%20by%20RSStT&author_url=https%3A%2F%2Fgithub.com%2FRongronggg9%2FRSS-to-Telegram-Bot
+
+DeepL API keys are read from the deployment environment and are never stored in a user or subscription record. If `TRANSLATION_PROVIDER` is omitted, DeepL is selected when `DEEPL_AUTH_KEY` is set. Set the provider to `google` to use the built-in Google adapter, which sends the fixed public web-client key required by the `translateHtml` interface in the `X-Goog-API-Key` header. DeepL Free keys automatically use `api-free.deepl.com`; other DeepL keys use `api.deepl.com`.
 
 ### Network settings
 

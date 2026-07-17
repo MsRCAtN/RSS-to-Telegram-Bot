@@ -35,6 +35,7 @@ from ..helpers.pipeline import SameFuncPipelineContextManager, StopPipeline
 from ..helpers.timeout import BatchTimeout
 from ..i18n import i18n
 from ..parsing.post import get_post_from_entry, Post
+from ..processors.runtime import processor_service
 
 null_ctx_obj: Final[nullcontext] = nullcontext()
 
@@ -75,6 +76,7 @@ class Notifier:
         )
 
         self._raise_stop_pipeline_after_leave_chat: bool = False
+        self._processor_batch = processor_service.create_batch()
 
     def _describe_subtask(self, sub: db.Sub, *_, **__) -> str:
         return f'{sub.id} (feed: {sub.feed_id}, user: {sub.user_id}): {self._feed.link}'
@@ -169,7 +171,12 @@ class Notifier:
         async with self._get_post_lock[idx]:
             post = await self._get_post(idx)
         if post:
-            await self._do_send(sub, post)
+            processed_post = await post.process_according_to_sub(
+                sub,
+                processor_batch=self._processor_batch,
+                cache_namespace=idx,
+            )
+            await self._do_send(sub, processed_post)
 
     async def _notify_sub(self, sub: db.Sub) -> None:
         async with SameFuncPipelineContextManager[[int, db.Sub], None](
