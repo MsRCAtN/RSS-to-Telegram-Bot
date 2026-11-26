@@ -6,7 +6,7 @@
 
 | Key       | Description                                                             | Example                                            |
 |-----------|-------------------------------------------------------------------------|----------------------------------------------------|
-| `TOKEN`   | Your bot token. Get it from [@BotFather]                                | `1234567890:A1BCd2EF3gH45IJK6lMN7oPqr8ST9UvWX0Yz0` |
+| `TOKEN`   | Your bot token. Get it from [@BotFather]                                | `<bot-token-from-botfather>`                       |
 | `MANAGER` | Telegram user ID(s) that can manage the bot. Get it from [@userinfobot] | `1234567890` or `1234567890;987654321` [^1]        |
 
 ### API settings
@@ -43,6 +43,40 @@
 | `HTTP_CONCURRENCY_PER_HOST` | HTTP request concurrency per host (0=unlimited)       | `0`                            | `16`                                                |
 | `HTTP_MAX_LINE_SIZE`        | Maximum allowed size of lines in responses            | `32768`                        | `16384`                                             |
 | `HTTP_MAX_FIELD_SIZE`       | Maximum allowed size of header fields in responses    | `32768`                        | `16384`                                             |
+
+### Translation settings
+
+| Key                          | Description                                                                                 | Example                                   | Default                                    |
+|------------------------------|---------------------------------------------------------------------------------------------|-------------------------------------------|--------------------------------------------|
+| `OPENAI_COMPAT_TRANSLATION_API_KEY` | API key for the configured OpenAI-compatible provider. `DEEPSEEK_API_KEY` is accepted as a legacy alias. | `sk-...`                                  |                                            |
+| `OPENAI_COMPAT_TRANSLATION_BASE_URL` | Required for OpenAI-compatible translation. Set the provider's chat completion base URL. | `https://provider.example.com/v1`         |                                            |
+| `OPENAI_COMPAT_TRANSLATION_MODEL` | Required chat completion model for the configured OpenAI-compatible provider.              | `translation-model`                       |                                            |
+| `OPENAI_COMPAT_TRANSLATION_SYSTEM_PROMPT` | System prompt used by OpenAI-compatible translation providers.                    | `You are a translation engine...`         | Built-in prompt preserving HTML            |
+| `DEEPL_AUTH_KEY`             | DeepL API key used by subscription translation processors.                                   | `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx` |                                            |
+| `DEEPL_API_URL`              | DeepL translate endpoint. Set this only if automatic free/pro endpoint detection is wrong.   | `https://api-free.deepl.com/v2/translate` | `api-free` for `:fx` keys, otherwise `api` |
+| `DEEPL_TAG_HANDLING_VERSION` | DeepL HTML tag handling version.                                                            | `v2`                                      | DeepL API default                          |
+
+For local manual runs, `.env` also supports a legacy format with the OpenAI-compatible translation key on the first line and an optional `TOKEN` on the second line. Within one file, named `KEY=VALUE` entries take precedence over raw lines. A later file can replace the earlier translation key using either `OPENAI_COMPAT_TRANSLATION_API_KEY` or `DEEPSEEK_API_KEY`. If both are populated in the same file, `OPENAI_COMPAT_TRANSLATION_API_KEY` takes precedence.
+
+The smoke test defaults to `openai-compatible`. Set the provider's API key, base URL, and model before running it. For DeepL, set `DEEPL_AUTH_KEY` and pass `--provider deepl`.
+
+```shell
+python scripts/translation_smoke_test.py --base-url https://provider.example.com/v1 --model translation-model
+python scripts/translation_smoke_test.py --mode bot --chat-id 123 --base-url https://provider.example.com/v1 --model translation-model
+python scripts/translation_smoke_test.py --provider deepl
+```
+
+The smoke test reads provider and proxy settings from the project `.env`. Explicit environment variables override file settings. The `--base-url` and `--model` options override both sources. To skip reading the file, pass `--no-dotenv`.
+
+```shell
+IFS= read -r OPENAI_COMPAT_TRANSLATION_API_KEY < .env
+TOKEN="$(awk 'NR == 2 { print; exit }' .env)"
+export OPENAI_COMPAT_TRANSLATION_API_KEY TOKEN
+python scripts/translation_smoke_test.py --no-dotenv --base-url https://provider.example.com/v1 --model translation-model
+python scripts/translation_smoke_test.py --no-dotenv --mode bot --chat-id 123 --base-url https://provider.example.com/v1 --model translation-model
+```
+
+Bot smoke-test mode uses Telegram Bot API by default, so it only needs `TOKEN` and `--chat-id` for Telegram sending. It uses the same Telegram proxy environment as the bot, including `T_PROXY` and the default proxy variables. Pass `--telegram-backend telethon` to cover the Telethon sender path; that mode uses `API_ID` and `API_HASH` from the environment when they are set, otherwise it falls back to the built-in sample API credentials, which Telegram may reject because they are public. When `--chat-id` is passed, bot smoke-test mode sets a temporary `MANAGER` value for the isolated test process. Normal bot runs still require `MANAGER` in the bot environment. `TOKEN` is case-sensitive; `Token` is ignored. Do not paste provider keys or bot tokens into chat, tickets, shell history, or logs. If a secret is exposed, rotate it after testing.
 
 ### Misc settings
 

@@ -138,11 +138,11 @@ async def sub(user_id: int,
             if _sub.title != sub_title:
                 _sub.state = 1
                 _sub.title = sub_title
-                await _sub.save()
+                await _sub.save(update_fields=['state', 'title'])
                 logger.info(f'Sub {feed_url} for {user_id} updated title to {sub_title}')
             else:
                 _sub.state = 1
-                await _sub.save()
+                await _sub.save(update_fields=['state'])
                 logger.info(f'Sub {feed_url} for {user_id} activated')
 
         _sub.feed = feed  # by doing this we don't need to fetch_related
@@ -349,7 +349,7 @@ async def migrate_to_new_url(feed: db.Feed, new_url: str) -> Union[bool, db.Feed
         if await db.Sub.filter(feed=new_url_feed, user_id=exist_sub.user_id).exists():
             continue  # sub already exists, skip it, delete cascade later
         exist_sub.feed = new_url_feed
-        tasks_migrate.append(env.loop.create_task(exist_sub.save()))
+        tasks_migrate.append(env.loop.create_task(exist_sub.save(update_fields=['feed_id'])))
 
     await asyncio.gather(*tasks_migrate)
     await asyncio.gather(update_interval(new_url_feed), feed.delete())

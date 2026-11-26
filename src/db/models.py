@@ -208,6 +208,7 @@ class Sub(Model, Base):
         description='Display media or not?'
                     '-1=disable, 0=enable',
     )
+    content_processors = fields.JSONField(null=True)
 
     class Meta:
         table = 'sub'

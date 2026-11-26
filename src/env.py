@@ -29,10 +29,10 @@ from contextlib import suppress
 from telethon import TelegramClient
 from telethon.tl.types import User, InputPeerUser
 from python_socks import parse_proxy_url
-from dotenv import load_dotenv
 from pathlib import Path
 from functools import partial
 
+from .translation_env import dotenv_settings
 from .version import __version__
 
 
@@ -150,7 +150,7 @@ if is_self_run_as_a_whole_package:
     dot_env_paths = (os.path.normpath(os.path.join(self_path, '..', '.env')),) + dot_env_paths
 for dot_env_path in dict.fromkeys(dot_env_paths):  # remove duplicates while keeping the order
     if os.path.isfile(dot_env_path):
-        load_dotenv(dot_env_path, override=True)
+        os.environ.update(dotenv_settings(dot_env_path))
         logger.info(f'Found .env file at "{dot_env_path}", loaded')
 
 
@@ -301,6 +301,29 @@ HTTP_CONCURRENCY_PER_HOST: Final = int(os.environ.get('HTTP_CONCURRENCY_PER_HOST
 HTTP_MAX_LINE_SIZE: Final = int(os.environ.get('HTTP_MAX_LINE_SIZE') or 16384)
 HTTP_MAX_FIELD_SIZE: Final = int(os.environ.get('HTTP_MAX_FIELD_SIZE') or 16384)
 
+# ----- translation provider config -----
+DEEPL_AUTH_KEY: Final = os.environ.get('DEEPL_AUTH_KEY')
+_deepl_api_url = os.environ.get('DEEPL_API_URL')
+if not _deepl_api_url and DEEPL_AUTH_KEY:
+    _deepl_api_url = (
+        'https://api-free.deepl.com/v2/translate'
+        if DEEPL_AUTH_KEY.endswith(':fx')
+        else 'https://api.deepl.com/v2/translate'
+    )
+DEEPL_API_URL: Final = _deepl_api_url
+DEEPL_TAG_HANDLING_VERSION: Final = os.environ.get('DEEPL_TAG_HANDLING_VERSION')
+del _deepl_api_url
+OPENAI_COMPAT_TRANSLATION_API_KEY: Final = (
+        os.environ.get('OPENAI_COMPAT_TRANSLATION_API_KEY')
+        or os.environ.get('DEEPSEEK_API_KEY')
+)
+OPENAI_COMPAT_TRANSLATION_BASE_URL: Final = os.environ.get('OPENAI_COMPAT_TRANSLATION_BASE_URL')
+OPENAI_COMPAT_TRANSLATION_MODEL: Final = os.environ.get('OPENAI_COMPAT_TRANSLATION_MODEL')
+OPENAI_COMPAT_TRANSLATION_SYSTEM_PROMPT: Final = os.environ.get(
+    'OPENAI_COMPAT_TRANSLATION_SYSTEM_PROMPT',
+    'You are a translation engine. Translate the user-provided Telegram-compatible HTML to the target language. '
+    'Preserve the HTML tag structure and attributes. Return only translated HTML with no explanations.',
+)
 # ----- img relay server config -----
 _img_relay_server = os.environ.get('IMG_RELAY_SERVER') or 'https://rsstt-img-relay.rongrong.workers.dev/'
 IMG_RELAY_SERVER: Final = (

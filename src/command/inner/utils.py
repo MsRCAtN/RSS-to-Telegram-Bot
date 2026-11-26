@@ -387,7 +387,7 @@ async def activate_or_deactivate_sub(user_id: int, sub: Union[db.Sub, int], acti
         return None
 
     sub.state = 1 if activate else 0
-    await sub.save()
+    await sub.save(update_fields=['state'])
     if not isinstance(sub.feed, db.Feed):
         await sub.fetch_related('feed')
 

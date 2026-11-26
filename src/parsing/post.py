@@ -18,6 +18,8 @@ from __future__ import annotations
 from typing import Optional
 
 from .. import db
+from ..content_processors import process_post_content
+from ..content_processors.base import ContentProcessorContext
 from ..errors_collection import MediaSendFailErrors
 from .utils import parse_entry, logger, Enclosure
 from .post_formatter import PostFormatter
@@ -94,7 +96,9 @@ class Post:
             display_entry_tags=sub.display_entry_tags if sub.display_entry_tags != -100 else user.display_entry_tags,
             style=sub.style if sub.style != -100 else user.style,
             display_media=sub.display_media if sub.display_media != -100 else user.display_media,
-            silent=not (sub.notify if sub.notify != -100 else user.notify)
+            silent=not (sub.notify if sub.notify != -100 else user.notify),
+            content_processors=sub.content_processors,
+            sub_id=sub.id,
         )
 
     async def send_formatted_post(self,
@@ -110,7 +114,10 @@ class Post:
                                   display_entry_tags: int = -1,
                                   style: int = 0,
                                   display_media: int = 0,
-                                  silent: bool = False):
+                                  silent: bool = False,
+                                  content_processors: Optional[list[dict]] = None,
+                                  sub_id: Optional[int] = None,
+                                  raise_content_processor_errors: bool = False):
         """
         Send formatted post.
 
@@ -128,6 +135,9 @@ class Post:
         :param style: 0=RSStT, 1=flowerss
         :param display_media: -1=disable, 0=enable
         :param silent: whether to send with notification sound
+        :param content_processors: per-sub processors to run after the original post is sent
+        :param sub_id: subscription id, used by content processors for logging
+        :param raise_content_processor_errors: raise processor/send errors for smoke tests
         """
         for _ in range(3):
             try:
@@ -156,7 +166,50 @@ class Post:
                                                        link_preview=need_link_preview,
                                                        silent=silent)
 
-                return await message_dispatcher.send_messages()
+                sent_messages = await message_dispatcher.send_messages()
+
+                if content_processors:
+                    try:
+                        processed_html_l = await process_post_content(
+                            formatted_post,
+                            content_processors,
+                            ContentProcessorContext(
+                                user_id=user_id,
+                                sub_id=sub_id,
+                                feed_link=self.feed_link,
+                                post_link=self.link,
+                            ),
+                            raise_errors=raise_content_processor_errors,
+                        )
+                    except Exception as e:
+                        logger.error(
+                            f'Failed to process content for user {user_id} '
+                            f'(feed: {self.feed_link}, post: {self.link})',
+                            exc_info=e,
+                        )
+                        if raise_content_processor_errors:
+                            raise
+                        processed_html_l = []
+                    if raise_content_processor_errors and not processed_html_l:
+                        raise RuntimeError('Content processors returned no messages')
+                    for processed_html in processed_html_l:
+                        try:
+                            await MessageDispatcher(
+                                user_id=user_id,
+                                html=processed_html,
+                                link_preview=False,
+                                silent=silent,
+                            ).send_messages()
+                        except Exception as e:
+                            logger.error(
+                                f'Failed to send processed content to user {user_id} '
+                                f'(feed: {self.feed_link}, post: {self.link})',
+                                exc_info=e,
+                            )
+                            if raise_content_processor_errors:
+                                raise
+
+                return sent_messages
             except MediaSendFailErrors as e:
                 media = self.post_formatter.media
                 log_header = f'Failed to send post to user {user_id} (feed: {self.feed_link}, post: {self.link}) ' \

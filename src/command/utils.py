@@ -61,7 +61,7 @@ def parse_command(
     command = command.strip()
     if strip_target_chat:
         temp = splitByWhitespace(command, maxsplit=2)
-        if len(temp) >= 2 and temp[1].startswith(('@', '-100')):
+        if len(temp) >= 2 and re.fullmatch(r'@\w{4,}|-100\d+|\+\d+', temp[1]):
             del temp[1]
         command = ' '.join(temp)
     return splitByWhitespace(command, maxsplit=max_split)

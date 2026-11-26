@@ -21,10 +21,19 @@ from telethon import Button
 
 from . import inner, misc
 from .types import *
-from .utils import command_gatekeeper, parse_customization_callback_data, parse_callback_data_with_page, \
+from .utils import command_gatekeeper, parse_command, parse_customization_callback_data, parse_callback_data_with_page, \
     escape_html, parse_command_get_sub_or_user_and_param, get_callback_tail
 from .. import db, env
+from ..content_processors.base import ContentProcessorConfigError
+from ..content_processors.translation import DEFAULT_PROVIDER, PROVIDER_CHOICES, build_translation_config, \
+    is_provider_configured
 from ..i18n import i18n
+
+
+RESET_SUB_FIELDS = (
+    'interval', 'length_limit', 'notify', 'send_mode', 'link_preview', 'display_author', 'display_media',
+    'display_title', 'display_entry_tags', 'display_via', 'style', 'content_processors',
+)
 
 
 @command_gatekeeper(only_manager=False)
@@ -99,6 +108,43 @@ async def callback_set(
     )
     if sub_or_user is None:
         await event.edit(i18n[lang]['subscription_not_exist'])
+        return
+
+    if action == 'tr' and not set_user_default:
+        if param == 'off':
+            await inner.customization.unset_sub_translation(sub_or_user)
+            param = None
+        if param is not None and not isinstance(param, str):
+            await event.answer(i18n[lang]['action_invalid'], alert=True)
+            return
+        choice, delimiter, target = (param or '').partition('-')
+        if param is not None:
+            if choice not in PROVIDER_CHOICES or (delimiter and not target):
+                await event.answer(i18n[lang]['action_invalid'], alert=True)
+                return
+            provider, _ = PROVIDER_CHOICES[choice]
+            if not is_provider_configured(provider):
+                await event.answer(i18n[lang]['translation_provider_not_configured'], alert=True)
+                return
+            if target:
+                try:
+                    await inner.customization.set_sub_translation(sub_or_user, target, provider)
+                except ContentProcessorConfigError:
+                    await event.answer(i18n[lang]['action_invalid'], alert=True)
+                    return
+
+        if choice:
+            prompt_key = 'translation_choose_language'
+        elif any(is_provider_configured(provider) for provider, _ in PROVIDER_CHOICES.values()):
+            prompt_key = 'translation_choose_provider'
+        else:
+            prompt_key = 'translation_provider_not_configured'
+        buttons = inner.customization.get_translation_settings_buttons(
+            sub_or_user, lang=lang, page=page, tail=callback_tail, provider_choice=choice or None,
+        )
+        info = await inner.customization.get_sub_info(sub_or_user, lang=lang)
+        await event.edit(f'{info}\n\n{i18n[lang][prompt_key]}', buttons=buttons,
+                         parse_mode='html', link_preview=False)
         return
 
     if (
@@ -212,7 +258,8 @@ async def callback_reset(
         update_interval_flag = True
     sub.length_limit = sub.notify = sub.send_mode = sub.link_preview = sub.display_author = sub.display_media = \
         sub.display_title = sub.display_entry_tags = sub.display_via = sub.style = -100
-    await sub.save()
+    sub.content_processors = None
+    await sub.save(update_fields=RESET_SUB_FIELDS)
     if update_interval_flag:
         await inner.utils.update_interval(sub)
     info = await inner.customization.get_sub_info(sub, lang, additional_guide=True)
@@ -260,13 +307,8 @@ async def callback_reset_all(
         sub.interval = None
         sub.length_limit = sub.notify = sub.send_mode = sub.link_preview = sub.display_author = sub.display_media = \
             sub.display_title = sub.display_entry_tags = sub.display_via = sub.style = -100
-    await db.Sub.bulk_update(
-        subs,
-        (
-            'interval', 'length_limit', 'notify', 'send_mode', 'link_preview', 'display_author', 'display_media',
-            'display_title', 'display_entry_tags', 'display_via', 'style',
-        )
-    )
+        sub.content_processors = None
+    await db.Sub.bulk_update(subs, RESET_SUB_FIELDS)
     for task in tasks:
         env.loop.create_task(task)
     await event.edit(i18n[lang]['reset_all_successful'])
@@ -499,6 +541,88 @@ async def cmd_set_hashtags(
                 if sub.tags
                 else i18n[lang]['set_hashtags_success_cleared']
             ),
+            await inner.customization.get_sub_info(sub, lang=lang),
+        )),
+        buttons=(Button.inline(i18n[lang]['other_settings_button'], data=f'set={sub.id}' + callback_tail),),
+        parse_mode='html',
+        link_preview=False,
+    )
+
+
+@command_gatekeeper(only_manager=False)
+async def cmd_set_translation(
+        event: TypeEventMsgHint,
+        *_,
+        lang: Optional[str] = None,
+        chat_id: Optional[int] = None,
+        **__,
+):
+    chat_id = chat_id or event.chat_id
+    callback_tail = get_callback_tail(event, chat_id)
+    args = parse_command(event.raw_text, max_split=3, strip_inline_header=True)
+    if len(args) < 3 or not args[1].isdecimal() or int(args[1]) < 1:
+        await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
+        return
+
+    sub = await db.Sub.get_or_none(id=int(args[1]), user_id=chat_id).prefetch_related('feed')
+    if sub is None:
+        await event.respond(i18n[lang]['subscription_not_exist'])
+        return
+
+    target_lang = args[2]
+    provider = args[3] if len(args) >= 4 else DEFAULT_PROVIDER
+    try:
+        translation_config = build_translation_config(target_lang=target_lang, provider=provider)
+        if not is_provider_configured(translation_config['provider']):
+            await event.respond(i18n[lang]['translation_provider_not_configured'])
+            return
+        await inner.customization.set_sub_translation(
+            sub,
+            target_lang=translation_config['target_lang'],
+            provider=translation_config['provider'],
+        )
+    except ContentProcessorConfigError:
+        await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
+        return
+
+    await event.respond(
+        '\n\n'.join((
+            i18n[lang]['set_translation_success_html'] % (
+                escape_html(translation_config['provider']),
+                escape_html(translation_config['target_lang']),
+            ),
+            await inner.customization.get_sub_info(sub, lang=lang),
+        )),
+        buttons=(Button.inline(i18n[lang]['other_settings_button'], data=f'set={sub.id}' + callback_tail),),
+        parse_mode='html',
+        link_preview=False,
+    )
+
+
+@command_gatekeeper(only_manager=False)
+async def cmd_unset_translation(
+        event: TypeEventMsgHint,
+        *_,
+        lang: Optional[str] = None,
+        chat_id: Optional[int] = None,
+        **__,
+):
+    chat_id = chat_id or event.chat_id
+    callback_tail = get_callback_tail(event, chat_id)
+    args = parse_command(event.raw_text, max_split=1, strip_inline_header=True)
+    sub = (
+        await db.Sub.get_or_none(id=int(args[1]), user_id=chat_id).prefetch_related('feed')
+        if len(args) >= 2 and args[1].isdecimal() and int(args[1]) >= 1
+        else None
+    )
+    if not sub:
+        await event.respond(i18n[lang]['cmd_unset_translation_usage_prompt_html'], parse_mode='html')
+        return
+
+    await inner.customization.unset_sub_translation(sub)
+    await event.respond(
+        '\n\n'.join((
+            i18n[lang]['unset_translation_success'],
             await inner.customization.get_sub_info(sub, lang=lang),
         )),
         buttons=(Button.inline(i18n[lang]['other_settings_button'], data=f'set={sub.id}' + callback_tail),),

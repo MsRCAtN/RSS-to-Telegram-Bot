@@ -23,6 +23,10 @@ from telethon import Button
 from telethon.tl.types import KeyboardButtonCallback
 
 from ... import db, env
+from ...content_processors import summarize_processor_chain
+from ...content_processors.base import ContentProcessorConfigError
+from ...content_processors.translation import DEFAULT_PROVIDER, PROVIDER_CHOICES, TYPE as TRANSLATION, \
+    build_translation_config, is_provider_configured, parse_translation_config
 from ...i18n import i18n
 from .utils import arrange_grid, update_interval, activate_or_deactivate_sub, formatting_time, logger, \
     construct_hashtags
@@ -41,6 +45,13 @@ SUB_OPTIONS_EXHAUSTIVE_VALUES = {
 }
 
 FALLBACK_TO_USER_DEFAULT_EMOJI = "↩️"
+TRANSLATION_LANGUAGES = ('ZH-HANS', 'ZH-HANT', 'EN', 'JA', 'KO', 'DE', 'FR', 'ES', 'RU', 'PT', 'IT', 'TR')
+
+
+def _remote_command_target(tail: str) -> str:
+    if not tail:
+        return ''
+    return f"{tail.removeprefix('%')} "
 
 
 class TooManyHashtagsError(ValueError):
@@ -52,14 +63,17 @@ async def get_sub_info(sub: db.Sub,
                        additional_guide: bool = False) -> str:
     if not isinstance(sub.feed, db.Feed):
         await sub.fetch_related('feed')
+    processor_summary = summarize_processor_chain(sub.content_processors)
     return (
             f"<b>{i18n[lang]['subscription_info']}</b>\n\n"
             f"{i18n[lang]['feed_title']}: {sub.feed.title}\n"
             f"{i18n[lang]['feed_url']}: {sub.feed.link}"
-            + ('\n\n' if sub.title or sub.tags else '')
+            + ('\n\n' if sub.title or sub.tags or processor_summary else '')
             + (f"{i18n[lang]['subscription_title']}: {sub.title}" if sub.title else '')
             + ('\n' if sub.title and sub.tags else '')
             + (f"{i18n[lang]['hashtags']}: {construct_hashtags(sub.tags)}" if sub.tags else '')
+            + ('\n' if (sub.title or sub.tags) and processor_summary else '')
+            + (f"{i18n[lang]['content_processors']}: {processor_summary}" if processor_summary else '')
             + (f"\n\n{i18n[lang]['default_emoji_header_description'] % (FALLBACK_TO_USER_DEFAULT_EMOJI,)}"
                if additional_guide else '')
             + (f"\n\n{i18n[lang]['read_formatting_settings_guidebook_html']}"
@@ -92,8 +106,10 @@ async def get_customization_buttons(sub_or_user: Union[db.Sub, db.User],
         display_title_d = sub_or_user.display_title == -100
         display_entry_tags_d = sub_or_user.display_entry_tags == -100
         style_d = sub_or_user.style == -100
+        content_processors_d = not sub_or_user.content_processors
         all_default = all((interval_d, length_limit_d, notify_d, send_mode_d, link_preview_d, display_media_d,
-                           display_author_d, display_via_d, display_title_d, display_entry_tags_d, style_d))
+                           display_author_d, display_via_d, display_title_d, display_entry_tags_d, style_d,
+                           content_processors_d))
     interval = sub_or_user.user.interval if interval_d else sub_or_user.interval
     length_limit = sub_or_user.user.length_limit if length_limit_d else sub_or_user.length_limit
     notify = sub_or_user.user.notify if notify_d else sub_or_user.notify
@@ -284,11 +300,63 @@ async def get_customization_buttons(sub_or_user: Union[db.Sub, db.User],
                 same_peer=True,
             ),
         ),
+        None
+        if is_user
+        else (
+            Button.inline(
+                i18n[lang]['set_translation_button'],
+                data=f'set={sub_or_user.id},tr|{page}{tail}',
+            ),
+        ),
         (Button.inline(f'{i18n[lang]["cancel"]}', data='cancel'),)
         if is_user
         else (Button.inline(f'< {i18n[lang]["back"]}', data=f'get_set_page|{page}{tail}'),),
     )
     return tuple(filter(None, buttons))
+
+
+def get_translation_settings_buttons(sub: db.Sub,
+                                     lang: Optional[str],
+                                     page: int,
+                                     tail: str,
+                                     provider_choice: Optional[str] = None) -> tuple:
+    saved = next((config for config in (sub.content_processors or ())
+                  if isinstance(config, dict) and config.get('type') == TRANSLATION), None)
+    try:
+        current = parse_translation_config(saved) if saved else {}
+    except ContentProcessorConfigError:
+        current = {}
+    if provider_choice is None:
+        buttons = tuple(
+            (Button.inline(
+                ('✓ ' if current.get('provider') == provider else '') + label,
+                data=f'set={sub.id},tr,{choice}|{page}{tail}',
+            ),)
+            for choice, (provider, label) in PROVIDER_CHOICES.items()
+            if is_provider_configured(provider)
+        )
+        if saved:
+            buttons += ((Button.inline(i18n[lang]['unset_translation_button'],
+                                       data=f'set={sub.id},tr,off|{page}{tail}'),),)
+        back = f'set={sub.id}|{page}{tail}'
+    else:
+        provider, _ = PROVIDER_CHOICES[provider_choice]
+        target = current.get('target_lang') if current.get('provider') == provider else None
+        buttons = arrange_grid((
+            Button.inline(
+                ('✓ ' if target == code else '') + code,
+                data=f'set={sub.id},tr,{provider_choice}-{code}|{page}{tail}',
+            )
+            for code in TRANSLATION_LANGUAGES
+        ), columns=3)
+        default_code = target or TRANSLATION_LANGUAGES[0]
+        buttons += ((Button.switch_inline(
+            i18n[lang]['translation_custom_language'],
+            query=f'/set_translation {_remote_command_target(tail)}{sub.id} {default_code} {provider}',
+            same_peer=True,
+        ),),)
+        back = f'set={sub.id},tr|{page}{tail}'
+    return (*buttons, (Button.inline(f'< {i18n[lang]["back"]}', data=back),))
 
 
 async def get_set_interval_buttons(sub_or_user: Union[db.Sub, int],
@@ -420,7 +488,7 @@ async def set_interval(sub_or_user: Union[db.Sub, db.User], interval: int) -> Un
         return sub_or_user
 
     sub_or_user.interval = interval
-    await sub_or_user.save()
+    await sub_or_user.save(update_fields=['interval'])
 
     if is_user:
         subs = await db.Sub.filter(user_id=sub_or_user.id, interval__isnull=True)
@@ -440,7 +508,7 @@ async def set_length_limit(sub_or_user: Union[db.Sub, db.User], length_limit: in
         length_limit = -100 if isinstance(sub_or_user, db.Sub) else 0
 
     sub_or_user.length_limit = length_limit
-    await sub_or_user.save()
+    await sub_or_user.save(update_fields=['length_limit'])
     return sub_or_user
 
 
@@ -466,7 +534,7 @@ async def set_exhaustive_option(sub_or_user: Union[db.Sub, db.User], option: str
     new_value = valid_values[(index + 1) % len(valid_values)]
     sub_or_user.__setattr__(option, new_value)
 
-    await sub_or_user.save()
+    await sub_or_user.save(update_fields=[option])
     return sub_or_user
 
 
@@ -474,7 +542,7 @@ async def set_sub_title(sub: db.Sub, title: Optional[str]) -> db.Sub:
     if sub.title == title:
         return sub
     sub.title = title
-    await sub.save()
+    await sub.save(update_fields=['title'])
     logger.info(f'Subscription {sub.id} of {sub.user_id} title changed to {title}')
     return sub
 
@@ -498,5 +566,26 @@ async def set_sub_hashtags(sub: db.Sub, hashtags: Union[Iterable[str], str, None
         new_hashtags = None
     if sub.tags != new_hashtags:
         sub.tags = new_hashtags
-        await sub.save()
+        await sub.save(update_fields=['tags'])
     return sub
+
+
+async def _save_sub_translation(sub: db.Sub, translation_config: Optional[dict]) -> db.Sub:
+    processors = [
+        config for config in (sub.content_processors or [])
+        if isinstance(config, dict) and config.get('type') != TRANSLATION
+    ]
+    if translation_config is not None:
+        processors.append(translation_config)
+    if sub.content_processors != (new_processors := processors or None):
+        sub.content_processors = new_processors
+        await sub.save(update_fields=['content_processors'])
+    return sub
+
+
+async def set_sub_translation(sub: db.Sub, target_lang: str, provider: str = DEFAULT_PROVIDER) -> db.Sub:
+    return await _save_sub_translation(sub, build_translation_config(target_lang=target_lang, provider=provider))
+
+
+async def unset_sub_translation(sub: db.Sub) -> db.Sub:
+    return await _save_sub_translation(sub, None)
