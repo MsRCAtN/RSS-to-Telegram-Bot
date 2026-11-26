@@ -149,7 +149,7 @@
         "translation_choose_provider": "请选择翻译供应商。",
         "translation_choose_language": "请选择目标语言。",
         "translation_custom_language": "自定义语言代码…",
-        "cmd_set_translation_usage_prompt_html": "命令用法: <code>/set_translation 订阅编号 目标语言 [供应商]</code>\n\n支持的供应商: <code>openai-compatible</code>、<code>deepl</code>。默认: <code>openai-compatible</code>。示例: <code>/set_translation 123 ZH-HANS</code>。",
+        "cmd_set_translation_usage_prompt_html": "命令用法: <code>/set_translation 订阅编号 目标语言 [供应商]</code>\n\n支持的供应商: <code>openai-compatible</code>、<code>deepl</code>、<code>google</code>。默认: <code>openai-compatible</code>。示例: <code>/set_translation 123 ZH-HANS</code>。",
         "cmd_unset_translation_usage_prompt_html": "命令用法: <code>/unset_translation 订阅编号</code>",
         "set_translation_success_html": "已启用翻译，提供商为 <b>%s</b>，目标语言为 <b>%s</b>。",
         "unset_translation_success": "已禁用翻译。",

@@ -149,7 +149,7 @@
         "translation_choose_provider": "Choose a translation provider.",
         "translation_choose_language": "Choose a target language.",
         "translation_custom_language": "Custom language code…",
-        "cmd_set_translation_usage_prompt_html": "Command usage: <code>/set_translation sub_id target_lang [provider]</code>\n\nSupported providers: <code>openai-compatible</code>, <code>deepl</code>. Default: <code>openai-compatible</code>. Example: <code>/set_translation 123 ZH-HANS</code>.",
+        "cmd_set_translation_usage_prompt_html": "Command usage: <code>/set_translation sub_id target_lang [provider]</code>\n\nSupported providers: <code>openai-compatible</code>, <code>deepl</code>, <code>google</code>. Default: <code>openai-compatible</code>. Example: <code>/set_translation 123 ZH-HANS</code>.",
         "cmd_unset_translation_usage_prompt_html": "Command usage: <code>/unset_translation sub_id</code>",
         "set_translation_success_html": "Translation has been enabled with <b>%s</b>, target language <b>%s</b>.",
         "unset_translation_success": "Translation has been disabled.",

@@ -46,6 +46,10 @@
 
 ### Translation settings
 
+Choose Google Translate in a subscription to use the built-in HTML translation adapter. It uses an undocumented Google web interface and requires no operator API key. OpenAI-compatible translation uses the operator-configured endpoint and model shown below.
+
+When upgrading from the former Google translation branch, keep its `TRANSLATION_PROVIDER=google` setting for the first startup. The database migration uses the old deployment setting to recover the provider because the old subscription records only stored the target language. The settings menu can then change the provider independently for each subscription.
+
 | Key                          | Description                                                                                 | Example                                   | Default                                    |
 |------------------------------|---------------------------------------------------------------------------------------------|-------------------------------------------|--------------------------------------------|
 | `OPENAI_COMPAT_TRANSLATION_API_KEY` | API key for the configured OpenAI-compatible provider. `DEEPSEEK_API_KEY` is accepted as a legacy alias. | `sk-...`                                  |                                            |
@@ -64,6 +68,7 @@ The smoke test defaults to `openai-compatible`. Set the provider's API key, base
 python scripts/translation_smoke_test.py --base-url https://provider.example.com/v1 --model translation-model
 python scripts/translation_smoke_test.py --mode bot --chat-id 123 --base-url https://provider.example.com/v1 --model translation-model
 python scripts/translation_smoke_test.py --provider deepl
+python scripts/translation_smoke_test.py --provider google
 ```
 
 The smoke test reads provider and proxy settings from the project `.env`. Explicit environment variables override file settings. The `--base-url` and `--model` options override both sources. To skip reading the file, pass `--no-dotenv`.

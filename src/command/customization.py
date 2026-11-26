@@ -570,29 +570,33 @@ async def cmd_set_translation(
         return
 
     target_lang = args[2]
-    provider = args[3] if len(args) >= 4 else DEFAULT_PROVIDER
-    try:
-        translation_config = build_translation_config(target_lang=target_lang, provider=provider)
-        if not is_provider_configured(translation_config['provider']):
-            await event.respond(i18n[lang]['translation_provider_not_configured'])
+    if target_lang.lower() == 'off':
+        if len(args) != 3:
+            await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
             return
-        await inner.customization.set_sub_translation(
-            sub,
-            target_lang=translation_config['target_lang'],
-            provider=translation_config['provider'],
+        await inner.customization.unset_sub_translation(sub)
+        confirmation = i18n[lang]['unset_translation_success']
+    else:
+        provider = args[3] if len(args) >= 4 else DEFAULT_PROVIDER
+        try:
+            translation_config = build_translation_config(target_lang=target_lang, provider=provider)
+            if not is_provider_configured(translation_config['provider']):
+                await event.respond(i18n[lang]['translation_provider_not_configured'])
+                return
+            await inner.customization.set_sub_translation(
+                sub,
+                target_lang=translation_config['target_lang'],
+                provider=translation_config['provider'],
+            )
+        except ContentProcessorConfigError:
+            await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
+            return
+        confirmation = i18n[lang]['set_translation_success_html'] % (
+            escape_html(translation_config['provider']), escape_html(translation_config['target_lang']),
         )
-    except ContentProcessorConfigError:
-        await event.respond(i18n[lang]['cmd_set_translation_usage_prompt_html'], parse_mode='html')
-        return
 
     await event.respond(
-        '\n\n'.join((
-            i18n[lang]['set_translation_success_html'] % (
-                escape_html(translation_config['provider']),
-                escape_html(translation_config['target_lang']),
-            ),
-            await inner.customization.get_sub_info(sub, lang=lang),
-        )),
+        '\n\n'.join((confirmation, await inner.customization.get_sub_info(sub, lang=lang))),
         buttons=(Button.inline(i18n[lang]['other_settings_button'], data=f'set={sub.id}' + callback_tail),),
         parse_mode='html',
         link_preview=False,

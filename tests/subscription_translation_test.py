@@ -49,6 +49,23 @@ class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
         }])
         sub.save.assert_awaited_once_with(update_fields=['content_processors'])
 
+    async def test_google_is_selectable_and_dispatched_without_an_operator_key(self):
+        sub = SimpleNamespace(id=9, content_processors=None)
+        with patch.multiple(
+            translation.env, DEEPL_AUTH_KEY=None, OPENAI_COMPAT_TRANSLATION_API_KEY=None,
+        ):
+            buttons = customization.get_translation_settings_buttons(sub, lang='en', page=1, tail='')
+        self.assertIn(('Google Translate', b'set=9,tr,g|1'), [
+            (button.text, button.data) for row in buttons for button in row
+        ])
+
+        processor = translation.TranslationProcessor(build_translation_config('zh-Hans', 'google'))
+        with patch.object(translation._google_translator, 'translate_html', new_callable=AsyncMock,
+                          return_value='<b>译文</b>') as translate:
+            result = await processor.process('<b>Source</b>', SimpleNamespace())
+        self.assertEqual(result, '<b>Translation (ZH-HANS)</b>\n<b>译文</b>')
+        translate.assert_awaited_once_with('<b>Source</b>', 'ZH-HANS')
+
     async def test_provider_selection_keeps_remote_target_in_custom_command(self):
         sub = SimpleNamespace(id=9, content_processors=None)
         with patch.object(customization, 'is_provider_configured', return_value=True, create=True):
@@ -87,6 +104,21 @@ class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
         }])
         sub.save.assert_awaited_once_with(update_fields=['content_processors'])
         event.edit.assert_awaited_once()
+
+    async def test_legacy_off_command_clears_google_provider(self):
+        sub = SimpleNamespace(id=9, content_processors=[build_translation_config('JA', 'google')], save=AsyncMock())
+        query = SimpleNamespace(prefetch_related=AsyncMock(return_value=sub))
+        event = SimpleNamespace(chat_id=42, raw_text='/set_translation 9 off', respond=AsyncMock())
+        with (
+            patch.object(handlers.db.Sub, 'get_or_none', return_value=query),
+            patch.object(handlers, 'get_callback_tail', return_value=''),
+            patch.object(customization, 'get_sub_info', new_callable=AsyncMock, return_value='Subscription'),
+        ):
+            await handlers.cmd_set_translation.__wrapped__(event, lang='en')
+
+        self.assertIsNone(sub.content_processors)
+        sub.save.assert_awaited_once_with(update_fields=['content_processors'])
+        self.assertIn('Translation has been disabled.', event.respond.await_args.args[0])
 
 
 class SubscriptionDatabaseTests(unittest.IsolatedAsyncioTestCase):

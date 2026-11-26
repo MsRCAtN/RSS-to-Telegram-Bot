@@ -19,23 +19,29 @@ from ..compat import ssl_create_default_context
 from ..log import getLogger
 from ..web.req import PROXY
 from .base import ContentProcessorContext, ContentProcessorConfigError
+from .google import GoogleTranslator
 
 logger = getLogger('RSStT.content_processors.translation')
 
 TYPE = 'translation'
 PROVIDER_DEEPL = 'deepl'
+PROVIDER_GOOGLE = 'google'
 PROVIDER_OPENAI_COMPATIBLE = 'openai-compatible'
 DEFAULT_PROVIDER = PROVIDER_OPENAI_COMPATIBLE
 PROVIDER_CHOICES = {
     'o': (PROVIDER_OPENAI_COMPATIBLE, 'OpenAI-compatible'),
     'l': (PROVIDER_DEEPL, 'DeepL'),
+    'g': (PROVIDER_GOOGLE, 'Google Translate'),
 }
 TRANSLATION_PROVIDERS = {provider for provider, _ in PROVIDER_CHOICES.values()}
 TARGET_LANGUAGE = re.compile(r'[A-Z]{2,3}(?:-[A-Z0-9]{2,8})*')
 SSL_CONTEXT = ssl_create_default_context() if env.VERIFY_TLS else False
+_google_translator = GoogleTranslator(env.HTTP_TIMEOUT)
 
 
 def is_provider_configured(provider: str) -> bool:
+    if provider == PROVIDER_GOOGLE:
+        return True
     if provider == PROVIDER_DEEPL:
         return bool(env.DEEPL_AUTH_KEY and env.DEEPL_API_URL)
     if provider == PROVIDER_OPENAI_COMPATIBLE:
@@ -88,6 +94,8 @@ class TranslationProcessor:
     async def process(self, html: str, context: ContentProcessorContext) -> Optional[str]:
         if self.provider == PROVIDER_DEEPL:
             translated_html = await self._translate_with_deepl(html)
+        elif self.provider == PROVIDER_GOOGLE:
+            translated_html = await _google_translator.translate_html(html, self.target_lang)
         elif self.provider == PROVIDER_OPENAI_COMPATIBLE:
             translated_html = await self._translate_with_openai_compatible(html)
         else:
