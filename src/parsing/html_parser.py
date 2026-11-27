@@ -57,16 +57,18 @@ def effective_link(content: TypeTextContent, href: str, base: str = None) -> Uni
 
 
 class Parser:
-    def __init__(self, html: str, feed_link: Optional[str] = None):
+    def __init__(self, html: str, feed_link: Optional[str] = None, *, text_only: bool = False):
         """
         :param html: HTML content
         :param feed_link: feed link (use for resolve relative urls)
+        :param text_only: parse inline formatting without collecting media or fetching embed metadata
         """
         self.html = html
         self.soup: Optional[BeautifulSoup] = None
         self.media = Media()
         self.html_tree = HtmlTree('')
         self.feed_link = feed_link
+        self.text_only = text_only
         self.parsed = False
         self._parse_item_count = 0
 
@@ -119,6 +121,8 @@ class Parser:
         tag = soup.name
         if tag is None or tag == 'script':
             return None
+        if self.text_only and tag in {'iframe', 'img', 'audio', 'video'}:
+            return None
 
         if tag == 'table':
             rows = soup.findAll('tr')
@@ -128,7 +132,7 @@ class Parser:
             for i, row in enumerate(rows):
                 columns = row.findAll(('td', 'th'))
                 if len(rows) > 1 and len(columns) > 1:  # allow single-row or single-column tables
-                    if env.TABLE_TO_IMAGE:
+                    if env.TABLE_TO_IMAGE and not self.text_only:
                         self.media.add(UploadedImage(convert_table_to_png(str(soup)), 'table.png'))
                     return None
                 for j, column in enumerate(columns):  # transpose single-row tables into single-column tables
@@ -356,11 +360,12 @@ class Parsed:
     parser: Parser
 
 
-async def parse(html: str, feed_link: Optional[str] = None):
+async def parse(html: str, feed_link: Optional[str] = None, *, text_only: bool = False):
     """
     :param html: HTML content
     :param feed_link: feed link (use for resolve relative urls)
+    :param text_only: parse inline formatting without collecting media or fetching embed metadata
     """
-    parser = Parser(html=html, feed_link=feed_link)
+    parser = Parser(html=html, feed_link=feed_link, text_only=text_only)
     await parser.parse()
     return Parsed(html_tree=parser.html_tree, media=parser.media, html=parser.get_parsed_html(), parser=parser)

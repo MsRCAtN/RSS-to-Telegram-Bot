@@ -226,8 +226,7 @@ async def send_bot_api_message(token: str, chat_id: int, html: str, proxy_url: O
 
 async def run_bot_api(provider: str, target_lang: str, html: str, chat_id: Optional[int]):
     from src import env
-    from src.content_processors.base import ContentProcessorContext
-    from src.content_processors.translation import TranslationProcessor, build_translation_config
+    from src.content_processors.translation import build_translation_config
     from src.parsing.post import Post
 
     chat_id = chat_id or first_manager_id()
@@ -237,22 +236,15 @@ async def run_bot_api(provider: str, target_lang: str, html: str, chat_id: Optio
         feed_title='Translation smoke test',
         feed_link='translation-smoke-test',
     )
-    formatted_post_tuple = await post.post_formatter.get_formatted_post(send_mode=2)
+    formatter = await post.get_translated_formatter(
+        chat_id, [build_translation_config(target_lang, provider)], raise_errors=True,
+    )
+    formatted_post_tuple = await formatter.get_formatted_post(send_mode=2)
     if formatted_post_tuple is None:
         raise RuntimeError('Post formatter returned no message')
-    formatted_post = formatted_post_tuple[0]
 
-    processor = TranslationProcessor(build_translation_config(target_lang, provider))
-    translated_html = await processor.process(
-        formatted_post,
-        ContentProcessorContext(user_id=chat_id, sub_id=0, feed_link=post.feed_link, post_link=post.link),
-    )
-    if not translated_html:
-        raise RuntimeError('Translation provider returned no result')
-
-    await send_bot_api_message(env.TOKEN, chat_id, formatted_post, env.TELEGRAM_PROXY)
-    await send_bot_api_message(env.TOKEN, chat_id, translated_html, env.TELEGRAM_PROXY)
-    print(f'Sent original and translated messages to {chat_id} via Telegram Bot API')
+    await send_bot_api_message(env.TOKEN, chat_id, formatted_post_tuple[0], env.TELEGRAM_PROXY)
+    print(f'Sent bilingual message to {chat_id} via Telegram Bot API')
 
 
 async def run_bot_telethon(provider: str, target_lang: str, html: str, chat_id: Optional[int]):
@@ -309,7 +301,7 @@ async def run_bot_telethon(provider: str, target_lang: str, html: str, chat_id: 
         )
     finally:
         await client.disconnect()
-    print(f'Sent original and translated messages to {chat_id}')
+    print(f'Sent bilingual message to {chat_id}')
 
 
 async def run_smoke(args, body_html: str):

@@ -25,6 +25,7 @@ import re
 import time
 from io import BytesIO
 from bs4 import BeautifulSoup
+from bs4.element import NavigableString
 from contextlib import suppress
 from aiohttp import ClientTimeout, ClientError
 from aiohttp_retry import RetryClient
@@ -220,9 +221,38 @@ TELEGRAPH_TAGS_ALLOW_ATTR: Final = {
 }
 
 
+def _translated_article_nodes(fragment: BeautifulSoup) -> list:
+    # Telegram HTML uses newlines for paragraphs. Telegraph needs actual paragraph nodes.
+    nodes = []
+    paragraph = fragment.new_tag('p')
+    for node in list((fragment.body or fragment).children):
+        if isinstance(node, NavigableString):
+            for part in re.split(r'(\n\n|\n)', str(node)):
+                if part == '\n\n':
+                    if paragraph.get_text(strip=True):
+                        nodes.append(paragraph)
+                    paragraph = fragment.new_tag('p')
+                elif part == '\n':
+                    if paragraph.contents:
+                        paragraph.append(fragment.new_tag('br'))
+                elif part:
+                    paragraph.append(part)
+        elif node.name in {'blockquote', 'pre'}:
+            if paragraph.get_text(strip=True):
+                nodes.append(paragraph)
+            paragraph = fragment.new_tag('p')
+            nodes.append(node)
+        else:
+            paragraph.append(node)
+    if paragraph.get_text(strip=True):
+        nodes.append(paragraph)
+    return nodes
+
+
 class TelegraphIfy:
     def __init__(self, html: str = None, title: str = None, link: str = None, feed_title: str = None,
-                 author: str = None, feed_link: str = None):
+                 author: str = None, feed_link: str = None, *, translated_html: str = '',
+                 original_title: Optional[str] = None):
         self.retries = 0
 
         if not apis:
@@ -234,6 +264,8 @@ class TelegraphIfy:
         self.feed_title = feed_title
         self.author = author
         self.feed_link = feed_link
+        self.translated_html = translated_html
+        self.original_title = original_title
 
         self.telegraph_author = None
         self.telegraph_author_url = None
@@ -244,6 +276,18 @@ class TelegraphIfy:
 
     async def generate_page(self):
         soup = await run_async(BeautifulSoup, self.html, 'lxml', prefer_pool='thread')
+        leading_nodes = []
+        if self.translated_html:
+            fragment = await run_async(BeautifulSoup, self.translated_html, 'lxml', prefer_pool='thread')
+            leading_nodes = _translated_article_nodes(fragment)
+        if self.original_title:
+            # The sanitizer maps the source heading to Telegraph's supported h3.
+            subtitle = soup.new_tag('h1')
+            subtitle.string = self.original_title
+            leading_nodes.append(subtitle)
+        body = soup.body or soup
+        for node in reversed(leading_nodes):
+            body.insert(0, node)
 
         for tag in soup.find_all(recursive=True):
             with suppress(ValueError, AttributeError):

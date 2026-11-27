@@ -100,9 +100,7 @@ class TranslationProcessor:
             translated_html = await self._translate_with_openai_compatible(html)
         else:
             raise ContentProcessorConfigError(f'Unknown translation provider: {self.provider}')
-        if not translated_html:
-            return None
-        return f'<b>Translation ({self.target_lang})</b>\n{translated_html}'
+        return translated_html or None
 
     async def _translate_with_deepl(self, html: str) -> str:
         if not env.DEEPL_AUTH_KEY or not env.DEEPL_API_URL:

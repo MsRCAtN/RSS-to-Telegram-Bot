@@ -105,6 +105,11 @@ def is_entities_within_limit(
     ) < 9500
 
 
+def fits_telegram_message(html: str, length_limit: int) -> bool:
+    text, entities = parse(html)
+    return len(text) <= length_limit and is_entities_within_limit(merge_contiguous_entities(entities))
+
+
 # noinspection PyProtectedMember
 def text_and_format_entities_split(
         plain_text: str,

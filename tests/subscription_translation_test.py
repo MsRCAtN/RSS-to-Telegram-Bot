@@ -1,8 +1,12 @@
+import asyncio
 import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from aiographfix.utils.html import html_to_json
+from bs4 import BeautifulSoup
+from telethon.tl.types import MessageEntityBlockquote, MessageEntityCode, MessageEntityTextUrl
 from tortoise import Tortoise
 
 with patch.object(sys, 'argv', sys.argv[:1]):
@@ -13,6 +17,8 @@ with patch.object(sys, 'argv', sys.argv[:1]):
     from src.content_processors.base import ContentProcessorConfigError
     from src.content_processors import translation
     from src.content_processors.translation import build_translation_config
+    from src.parsing import post
+    from src.parsing import html_parser, tgraph
 
 
 class TranslationConfigTests(unittest.TestCase):
@@ -63,8 +69,192 @@ class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(translation._google_translator, 'translate_html', new_callable=AsyncMock,
                           return_value='<b>译文</b>') as translate:
             result = await processor.process('<b>Source</b>', SimpleNamespace())
-        self.assertEqual(result, '<b>Translation (ZH-HANS)</b>\n<b>译文</b>')
+        self.assertEqual(result, '<b>译文</b>')
         translate.assert_awaited_once_with('<b>Source</b>', 'ZH-HANS')
+
+    async def test_sends_bilingual_article_in_one_message_with_original_attribution(self):
+        entry = post.Post(
+            '<p>First paragraph.</p><p>Second paragraph.</p><blockquote><p>A quote.</p></blockquote>'
+            '<p><strong>Last paragraph.</strong> <code>sample()</code> <a href="https://example.org/ref">link</a></p>',
+            title='Original & title',
+            feed_title='Original Feed',
+            link='https://example.org/article',
+            author='Original Author',
+        )
+        config = build_translation_config('ZH-HANS', 'google')
+
+        async def translate(html, language):
+            self.assertEqual(language, 'ZH-HANS')
+            if html == 'Original &amp; title':
+                return '中文标题'
+            self.assertIn('First paragraph.<br><br>Second paragraph.', html)
+            self.assertIn('<blockquote>', html)
+            self.assertNotIn('Original Feed', html)
+            self.assertNotIn('Original Author', html)
+            return ('译文第一段。<br><br>译文第二段。<blockquote>译文引用。</blockquote>'
+                    '<b>译文最后一段。</b> <code>sample()</code> <a href="https://example.org/ref">链接</a>')
+
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', side_effect=translate),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+        ):
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+
+        send.assert_awaited_once()
+        dispatcher = send.await_args.args[0]
+        html = dispatcher.html
+        self.assertTrue(html.startswith('<b><u>中文标题 (Original &amp; title)</u></b>\n\n译文第一段。'))
+        self.assertIn('译文第一段。\n\n译文第二段。', html)
+        self.assertIn('<blockquote>译文引用。</blockquote>', html)
+        self.assertIn('<blockquote>A quote.</blockquote>', html)
+        self.assertEqual(html.count('sample()'), 2)
+        self.assertLess(html.index('译文最后一段。'), html.index('First paragraph.'))
+        self.assertTrue(html.endswith('via <a href="https://example.org/article">Original Feed</a> (author: Original Author)'))
+        await dispatcher.generate_messages()
+        message, = dispatcher.messages
+        entities = message.format_entities
+        self.assertEqual(sum(isinstance(entity, MessageEntityBlockquote) for entity in entities), 2)
+        self.assertEqual(sum(isinstance(entity, MessageEntityCode) for entity in entities), 2)
+        self.assertEqual([entity.url for entity in entities if isinstance(entity, MessageEntityTextUrl)],
+                         ['https://example.org/ref', 'https://example.org/ref', 'https://example.org/article'])
+
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+        ):
+            await entry.send_formatted_post(user_id=43)
+        original_html = send.await_args.args[0].html
+        self.assertTrue(original_html.startswith('<b><u>Original &amp; title</u></b>\n\nFirst paragraph.'))
+        self.assertIn('<blockquote>A quote.</blockquote>', original_html)
+        self.assertNotIn('译文', original_html)
+
+    async def test_translation_failure_still_sends_original_article(self):
+        entry = post.Post('<p>Original article.</p>', title='Article title')
+        config = build_translation_config('ZH-HANS', 'google')
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', side_effect=TimeoutError),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+            self.assertLogs('RSStT.content_processors', level='ERROR'),
+        ):
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+
+        send.assert_awaited_once()
+        html = send.await_args.args[0].html
+        self.assertEqual(html, '<b><u>Article title</u></b>\n\nOriginal article.')
+
+    async def test_invalid_translated_html_still_sends_original_article(self):
+        entry = post.Post('<p>Original article.</p>', feed_link='https://example.org/rss')
+        config = build_translation_config('ZH-HANS', 'google')
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', return_value='<a href="//[">译文</a>'),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+            self.assertLogs('RSStT.parsing', level='WARNING'),
+        ):
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args[0].html, 'Original article.')
+
+    async def test_translated_html_does_not_fetch_embed_titles(self):
+        entry = post.Post('<p>Original article.</p>')
+        config = build_translation_config('ZH-HANS', 'google')
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation.env, 'TRAFFIC_SAVING', False),
+            patch.object(translation._google_translator, 'translate_html',
+                         return_value='译文<iframe src="https://example.org/clip"></iframe>'),
+            patch.object(html_parser.web, 'get_page_title', new_callable=AsyncMock) as fetch_title,
+        ):
+            formatter = await entry.get_translated_formatter(42, [config], raise_errors=True)
+        fetch_title.assert_not_awaited()
+        self.assertEqual(formatter.translated_html, '译文')
+
+    async def test_auto_telegraph_failure_falls_back_to_original_message(self):
+        entry = post.Post(f"<p>{'Original paragraph. ' * 120}</p>", link='https://example.org/article')
+        config = build_translation_config('ZH-HANS', 'google')
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', return_value='译文。' * 900),
+            patch.object(tgraph, 'apis', None),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+        ):
+            original_html, *_ = await entry.post_formatter.get_formatted_post()
+            self.assertIn('Original paragraph.', original_html)
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args[0].html, original_html)
+
+    async def test_auto_uses_telegraph_for_short_text_with_large_link_entities(self):
+        links = ' '.join(f'<a href="https://example.org/{index}?item={"x" * 850}">link</a>' for index in range(6))
+        entry = post.Post(f'<p>{links}</p><p>End</p>')
+        config = build_translation_config('ZH-HANS', 'google')
+        account = SimpleNamespace(create_page=AsyncMock(return_value=SimpleNamespace(url='https://telegra.ph/test')))
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', side_effect=lambda html, lang: html),
+            patch.object(tgraph, 'apis', SimpleNamespace(get_account=lambda: account)),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+        ):
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+        account.create_page.assert_awaited_once()
+        self.assertIn('https://telegra.ph/test', send.await_args.args[0].html)
+
+    async def test_auto_title_keeps_bilingual_title_when_original_body_repeats_it(self):
+        entry = post.Post('<p>Source title</p>', title='Source title')
+        config = build_translation_config('ZH-HANS', 'google')
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', return_value='中文标题'),
+        ):
+            formatter = await entry.get_translated_formatter(42, [config], raise_errors=True)
+            html, _, _ = await formatter.get_formatted_post()
+            hidden_title_html, _, _ = await formatter.get_formatted_post(display_title=-1)
+        self.assertTrue(html.startswith('<b><u>中文标题 (Source title)</u></b>\n\n'))
+        self.assertTrue(hidden_title_html.startswith('中文标题\n\n'))
+
+    async def test_combined_body_above_telegram_limit_uses_bilingual_telegraph_article(self):
+        entry = post.Post(
+            f"<p>{'Original body. ' * 140}</p>",
+            title='English & original title',
+            feed_title='Original Feed',
+            link='https://example.org/article',
+        )
+        config = build_translation_config('ZH-HANS', 'google')
+
+        async def translate(html, language):
+            if html == 'English &amp; original title':
+                return '中文标题'
+            return ('<a href="https://example.org/lead">译文开头</a>内容。<br><br>'
+                    '<blockquote>引用。</blockquote><br><br>' + '这是翻译后的长段落。' * 250)
+
+        account = SimpleNamespace(create_page=AsyncMock(return_value=SimpleNamespace(url='https://telegra.ph/test')))
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', side_effect=translate),
+            patch.object(tgraph, 'apis', SimpleNamespace(get_account=lambda: account)),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+        ):
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+
+        account.create_page.assert_awaited_once()
+        page = account.create_page.await_args.kwargs
+        self.assertEqual(page['title'], '中文标题')
+        first_node, *_ = html_to_json(page['content'])
+        self.assertEqual(first_node['tag'], 'p')
+        self.assertEqual(first_node['children'][0]['children'], ['译文开头'])
+        html = BeautifulSoup(page['content'], 'lxml')
+        self.assertEqual(html.find('p').get_text(), '译文开头内容。')
+        self.assertEqual(html.find('p').a['href'], 'https://example.org/lead')
+        self.assertEqual(html.blockquote.get_text(), '引用。')
+        self.assertEqual(html.h3.get_text(), 'English & original title')
+        self.assertTrue(html.h3.find_next_sibling('p').get_text().startswith('Original body.'))
+        self.assertIsNone(html.find('hr'))
+        send.assert_awaited_once()
+        notification = send.await_args.args[0].html
+        self.assertIn('href="https://telegra.ph/test">中文标题</a>', notification)
+        self.assertNotIn('English &amp; original title', notification)
 
     async def test_provider_selection_keeps_remote_target_in_custom_command(self):
         sub = SimpleNamespace(id=9, content_processors=None)

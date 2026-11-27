@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable
+from html import escape
 from typing import Optional
 
 from ..log import getLogger
-from .base import ContentProcessorContext, ProcessorChain, ProcessorConfig
+from .base import ContentProcessingError, ContentProcessorContext, ProcessorChain, ProcessorConfig
 from .translation import TYPE as TRANSLATION, TranslationProcessor, summarize_translation_config
 
 logger = getLogger('RSStT.content_processors')
@@ -42,14 +44,28 @@ def summarize_processor_chain(chain: Optional[Iterable[ProcessorConfig]]) -> str
 
 async def process_post_content(
         html: str,
+        title: Optional[str],
         chain: Optional[Iterable[ProcessorConfig]],
         context: ContentProcessorContext,
         raise_errors: bool = False,
-) -> list[str]:
-    processed_html_l = []
+) -> Optional[tuple[str, str]]:
+    if not (html or title):
+        return None
     for config in _normalize_chain(chain):
         try:
-            processed_html = await _build_processor(config).process(html, context)
+            processor = _build_processor(config)
+            if html and title:
+                processed_html, processed_title = await asyncio.gather(
+                    processor.process(html, context),
+                    processor.process(escape(title), context),
+                )
+            elif html:
+                processed_html, processed_title = await processor.process(html, context), ''
+            else:
+                processed_html, processed_title = '', await processor.process(escape(title), context)
+            if (html and not processed_html) or (title and not processed_title):
+                raise ContentProcessingError('Content processor returned empty content')
+            return processed_html or '', processed_title or ''
         except Exception as e:
             logger.error(
                 f'Content processor failed for user {context.user_id}, sub {context.sub_id}, '
@@ -58,7 +74,4 @@ async def process_post_content(
             )
             if raise_errors:
                 raise
-            continue
-        if processed_html:
-            processed_html_l.append(processed_html)
-    return processed_html_l
+    return None

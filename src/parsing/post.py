@@ -19,10 +19,11 @@ from typing import Optional
 
 from .. import db
 from ..content_processors import process_post_content
-from ..content_processors.base import ContentProcessorContext
+from ..content_processors.base import ContentProcessingError, ContentProcessorContext
 from ..errors_collection import MediaSendFailErrors
-from .utils import parse_entry, logger, Enclosure
-from .post_formatter import PostFormatter
+from .html_parser import parse
+from .utils import parse_entry, ensure_plain, logger, Enclosure
+from .post_formatter import AUTO, FORCE_LINK, FORCE_TELEGRAPH, ONLY_MEDIA_NO_CONTENT, PostFormatter
 from .message import MessageDispatcher
 
 
@@ -101,6 +102,50 @@ class Post:
             sub_id=sub.id,
         )
 
+    async def get_translated_formatter(self,
+                                       user_id: int,
+                                       content_processors: list[dict],
+                                       sub_id: Optional[int] = None,
+                                       raise_errors: bool = False) -> PostFormatter:
+        await self.post_formatter.ensure_parsed()
+        body = self.post_formatter.parsed_html
+        processed = await process_post_content(
+            body.replace('\n', '<br>'),
+            self.title,
+            content_processors,
+            ContentProcessorContext(user_id, sub_id, self.feed_link, self.link),
+            raise_errors=raise_errors,
+        )
+        if processed:
+            translated_body, translated_title = processed
+            try:
+                if translated_body:
+                    translated_body = (
+                        await parse(translated_body, feed_link=self.feed_link, text_only=True)
+                    ).html
+                translated_title = await ensure_plain(translated_title)
+            except Exception as error:
+                if raise_errors:
+                    raise
+                logger.warning('Could not parse translated article %s for user %s', self.link, user_id, exc_info=error)
+                return self.post_formatter
+            if (not body or translated_body) and (not self.title or translated_title):
+                return PostFormatter(
+                    html=self.html,
+                    title=self.title,
+                    feed_title=self.feed_title,
+                    link=self.link,
+                    author=self.author,
+                    tags=self.tags,
+                    feed_link=self.feed_link,
+                    enclosures=self.enclosures,
+                    translated_html=translated_body,
+                    translated_title=translated_title,
+                )
+        if raise_errors:
+            raise ContentProcessingError('No usable translation was returned')
+        return self.post_formatter
+
     async def send_formatted_post(self,
                                   user_id: int,
                                   sub_title: Optional[str] = None,
@@ -135,24 +180,38 @@ class Post:
         :param style: 0=RSStT, 1=flowerss
         :param display_media: -1=disable, 0=enable
         :param silent: whether to send with notification sound
-        :param content_processors: per-sub processors to run after the original post is sent
+        :param content_processors: per-sub processors to run on the article before formatting
         :param sub_id: subscription id, used by content processors for logging
-        :param raise_content_processor_errors: raise processor/send errors for smoke tests
+        :param raise_content_processor_errors: raise processor errors for smoke tests
         """
+        formatter = self.post_formatter
+        if (
+                content_processors
+                and not (send_mode == FORCE_LINK and self.link)
+                and (display_media != ONLY_MEDIA_NO_CONTENT or send_mode == FORCE_TELEGRAPH)
+        ):
+            formatter = await self.get_translated_formatter(
+                user_id, content_processors, sub_id, raise_errors=raise_content_processor_errors,
+            )
+        format_options = dict(
+            sub_title=sub_title,
+            tags=tags,
+            send_mode=send_mode,
+            length_limit=length_limit,
+            link_preview=link_preview,
+            display_author=display_author,
+            display_via=display_via,
+            display_title=display_title,
+            display_entry_tags=display_entry_tags,
+            style=style,
+            display_media=display_media,
+        )
         for _ in range(3):
             try:
-                formatted_post_tuple = \
-                    await self.post_formatter.get_formatted_post(sub_title=sub_title,
-                                                                 tags=tags,
-                                                                 send_mode=send_mode,
-                                                                 length_limit=length_limit,
-                                                                 link_preview=link_preview,
-                                                                 display_author=display_author,
-                                                                 display_via=display_via,
-                                                                 display_title=display_title,
-                                                                 display_entry_tags=display_entry_tags,
-                                                                 style=style,
-                                                                 display_media=display_media)
+                formatted_post_tuple = await formatter.get_formatted_post(**format_options)
+                if send_mode == AUTO and formatter is not self.post_formatter and formatter.telegraph_link is False:
+                    formatter = self.post_formatter
+                    formatted_post_tuple = await formatter.get_formatted_post(**format_options)
 
                 if formatted_post_tuple is None:
                     logger.debug(f'Post {self.link} is not sent to user {user_id} due to empty content')
@@ -162,56 +221,13 @@ class Post:
 
                 message_dispatcher = MessageDispatcher(user_id=user_id,
                                                        html=formatted_post,
-                                                       media=self.post_formatter.media if need_media else None,
+                                                       media=formatter.media if need_media else None,
                                                        link_preview=need_link_preview,
                                                        silent=silent)
 
-                sent_messages = await message_dispatcher.send_messages()
-
-                if content_processors:
-                    try:
-                        processed_html_l = await process_post_content(
-                            formatted_post,
-                            content_processors,
-                            ContentProcessorContext(
-                                user_id=user_id,
-                                sub_id=sub_id,
-                                feed_link=self.feed_link,
-                                post_link=self.link,
-                            ),
-                            raise_errors=raise_content_processor_errors,
-                        )
-                    except Exception as e:
-                        logger.error(
-                            f'Failed to process content for user {user_id} '
-                            f'(feed: {self.feed_link}, post: {self.link})',
-                            exc_info=e,
-                        )
-                        if raise_content_processor_errors:
-                            raise
-                        processed_html_l = []
-                    if raise_content_processor_errors and not processed_html_l:
-                        raise RuntimeError('Content processors returned no messages')
-                    for processed_html in processed_html_l:
-                        try:
-                            await MessageDispatcher(
-                                user_id=user_id,
-                                html=processed_html,
-                                link_preview=False,
-                                silent=silent,
-                            ).send_messages()
-                        except Exception as e:
-                            logger.error(
-                                f'Failed to send processed content to user {user_id} '
-                                f'(feed: {self.feed_link}, post: {self.link})',
-                                exc_info=e,
-                            )
-                            if raise_content_processor_errors:
-                                raise
-
-                return sent_messages
+                return await message_dispatcher.send_messages()
             except MediaSendFailErrors as e:
-                media = self.post_formatter.media
+                media = formatter.media
                 log_header = f'Failed to send post to user {user_id} (feed: {self.feed_link}, post: {self.link}) ' \
                              f'due to {type(e).__name__}'
                 msg_count_prev = await media.estimate_message_counts()
@@ -235,7 +251,7 @@ class Post:
                         logger.debug(f'{log_header}, disallowed files sent as album and retrying')
                         continue
                 logger.error(f'{log_header}, dropped all media and retrying...')
-                self.post_formatter.media.invalidate_all()
+                media.invalidate_all()
             except (SystemExit, KeyboardInterrupt) as e:
                 raise SystemExit(self.feed_link, self.feed_title, self.link, self.title) from e
 

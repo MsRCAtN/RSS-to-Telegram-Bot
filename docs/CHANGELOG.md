@@ -4,7 +4,7 @@
 
 ### Highlights
 
-- **Per-subscription translation**: Choose Google Translate, DeepL, or an operator-configured OpenAI-compatible endpoint. The bot sends the translated message after the original.
+- **Per-subscription translation**: Choose Google Translate, DeepL, or an operator-configured OpenAI-compatible endpoint. The bot sends a bilingual post with the translation first and the original attribution at the end.
 
 - **Support Python 3.13**: Officially supports Python 3.13. The official Docker image is now based on Python 3.13 as well.
 

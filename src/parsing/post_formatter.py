@@ -24,7 +24,7 @@ from aiohttp import ClientError
 from rapidfuzz import fuzz
 
 from . import utils, tgraph
-from .splitter import get_plain_text_length
+from .splitter import fits_telegram_message, get_plain_text_length
 from .html_parser import parse
 from .html_node import *
 from .medium import Media, AbstractMedium, Image, Video, Audio, File, Animation
@@ -84,7 +84,9 @@ class PostFormatter:
                  author: Optional[str] = None,
                  tags: Optional[list[str]] = None,
                  feed_link: str = None,
-                 enclosures: list[utils.Enclosure] = None):
+                 enclosures: list[utils.Enclosure] = None,
+                 translated_html: str = '',
+                 translated_title: str = ''):
         """
         :param html: HTML content
         :param title: post title
@@ -93,6 +95,8 @@ class PostFormatter:
         :param author: post author
         :param tags: post tags
         :param feed_link: the url of the feed where the post from
+        :param translated_html: translated body in Telegram HTML
+        :param translated_title: translated title in plain text
         """
         self.html = html
         self.title = title
@@ -102,6 +106,8 @@ class PostFormatter:
         self.tags = tags
         self.feed_link = feed_link
         self.enclosures = enclosures
+        self.translated_html = translated_html
+        self.translated_title = translated_title
 
         self.parsed: bool = False
         self.html_tree: Optional[HtmlTree] = None
@@ -127,6 +133,12 @@ class PostFormatter:
             str,  # param hash
             str  # option hash
         ] = {}
+
+    async def ensure_parsed(self):
+        if not self.parsed:
+            async with self.__lock:
+                if not self.parsed:
+                    await self.parse_html()
 
     async def get_formatted_post(self,
                                  sub_title: Optional[str] = None,
@@ -180,11 +192,7 @@ class PostFormatter:
             if option_hash in self.__post_bucket:
                 return self.__post_bucket[option_hash]
 
-        # ---- generate parsed_html if needed ----
-        if not self.parsed:
-            async with self.__lock:
-                if not self.parsed:  # double check
-                    await self.parse_html()
+        await self.ensure_parsed()
 
         # ---- determine via_type ----
         if display_via == COMPLETELY_DISABLE or not (sub_title or self.link):
@@ -205,7 +213,7 @@ class PostFormatter:
             via_type = NO_VIA
 
         # ---- determine title_type ----
-        if self.title and self.__title_similarity is None and display_title == AUTO:  # get title similarity
+        if self.title and not self.translated_title and self.__title_similarity is None and display_title == AUTO:
             async with self.__lock:
                 if self.__title_similarity is None:  # double check
                     plain_text = utils.stripAnySpace(self.html_tree.get_html(plain=True))
@@ -219,7 +227,8 @@ class PostFormatter:
         if display_via in {FEED_TITLE_AND_LINK_AS_POST_TITLE, NO_FEED_TITLE_BUT_LINK_AS_POST_TITLE} and self.link:
             title_type = POST_TITLE_W_LINK
         elif display_title != DISABLE and self.title and (
-                display_title == FORCE_DISPLAY
+                self.translated_title
+                or display_title == FORCE_DISPLAY
                 or (display_title == AUTO and self.__title_similarity < 90)
         ):
             title_type = POST_TITLE_NO_LINK
@@ -277,7 +286,11 @@ class PostFormatter:
                                                            need_author=need_author,
                                                            message_type=NORMAL_MESSAGE,
                                                            message_style=message_style)
-            normal_msg_len = get_plain_text_length(normal_msg_post)
+            message_limit = 1024 if media_msg_count else 4096
+            fits_message = (
+                fits_telegram_message(normal_msg_post, message_limit) if self.translated_html or self.translated_title
+                else get_plain_text_length(normal_msg_post) <= message_limit
+            )
             if (
                     (
                             # bypass length check if no content needed
@@ -285,7 +298,7 @@ class PostFormatter:
                             and (
                                     0 < length_limit <= self.plain_length  # length_limit == 0 means no limit
                                     or
-                                    normal_msg_len > (4096 if not media_msg_count else 1024)
+                                    not fits_message
                             )
                     )
                     or
@@ -423,6 +436,8 @@ class PostFormatter:
 
         feed_title = sub_title or self.feed_title
         title = self.title or 'Untitled'
+        if self.translated_title:
+            title = self.translated_title if message_type == TELEGRAPH_MESSAGE else f'{self.translated_title} ({title})'
 
         # ---- hashtags ----
         tags_html = Text('#' + ' #'.join(tags)).get_html() if tags else None
@@ -542,7 +557,7 @@ class PostFormatter:
         parsed = await parse(html=self.html, feed_link=self.feed_link)
         self.html_tree = parsed.html_tree
         self.media = parsed.media
-        self.parsed_html = parsed.html
+        self.parsed_html = '\n\n────────\n\n'.join(filter(None, (self.translated_html, parsed.html)))
         self.plain_length = get_plain_text_length(self.parsed_html)
         self.html = parsed.parser.html  # use a validated HTML
         self.parsed = True
@@ -593,12 +608,16 @@ class PostFormatter:
         if self.enclosure_medium_l:
             html += f"<p>{'<br>'.join(medium.get_multimedia_html() for medium in self.enclosure_medium_l)}</p>"
         try:
-            self.telegraph_link = await tgraph.TelegraphIfy(html,
-                                                            title=self.title,
-                                                            link=self.link,
-                                                            feed_title=self.feed_title,
-                                                            author=self.author,
-                                                            feed_link=self.feed_link).telegraph_ify()
+            self.telegraph_link = await tgraph.TelegraphIfy(
+                html,
+                title=self.translated_title or self.title,
+                link=self.link,
+                feed_title=self.feed_title,
+                author=self.author,
+                feed_link=self.feed_link,
+                translated_html=self.translated_html,
+                original_title=self.title if self.translated_title else None,
+            ).telegraph_ify()
             return self.telegraph_link
         except exceptions.TelegraphError as e:
             if str(e) == 'CONTENT_TOO_BIG':
