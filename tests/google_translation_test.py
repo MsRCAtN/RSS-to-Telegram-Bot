@@ -61,8 +61,63 @@ class GoogleTranslatorTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(google.GoogleTranslationError):
                     await translator.translate_html('<p>Hello</p>', 'DE')
 
-    async def test_rejects_oversized_encoded_input_without_a_request(self):
+    async def test_does_not_chunk_html_up_to_32_kib(self):
+        request = AsyncMock(return_value=SimpleNamespace(status=200, content='[["<p>Translated</p>"]]'))
+        article = '<p>' + ('a' * (32 * 1024 - 7)) + '</p>'
+        self.assertEqual(len(article.encode('utf-8')), 32 * 1024)
+
+        translated = await google.GoogleTranslator(12, request).translate_html(article, 'DE')
+
+        self.assertEqual(translated, '<p>Translated</p>')
+        request.assert_awaited_once()
+        self.assertEqual(request.await_args.kwargs['json_data'][0][0], [article])
+
+    async def test_chunks_articles_above_32_kib_into_20_kib_slices_on_paragraph_boundaries(self):
+        paragraph = '<p>' + ('Sentence with words. ' * 20) + '</p>'
+        article = '<br><br>'.join(paragraph for _ in range(90))
+        self.assertGreater(len(article.encode('utf-8')), 32 * 1024)
+
+        sent_chunks = []
+
+        async def fake_request(**kwargs):
+            chunk, = kwargs['json_data'][0][0]
+            sent_chunks.append(chunk)
+            return SimpleNamespace(status=200, content=json.dumps([[f'<p>Part {len(sent_chunks)}</p>']]))
+
+        translated = await google.GoogleTranslator(12, fake_request).translate_html(article, 'ZH-HANS')
+
+        self.assertGreaterEqual(len(sent_chunks), 2)
+        for chunk in sent_chunks:
+            self.assertLessEqual(len(chunk.encode('utf-8')), 20 * 1024)
+        self.assertEqual(''.join(sent_chunks), article)
+        self.assertEqual(
+            translated,
+            '<p>Part 1</p><br><br><p>Part 2</p>' if len(sent_chunks) == 2
+            else '<br><br>'.join(f'<p>Part {idx + 1}</p>' for idx in range(len(sent_chunks))),
+        )
+
+    async def test_chunks_oversized_single_tag_and_cjk_text_with_balanced_html(self):
+        sent_chunks = []
+
+        async def fake_request(**kwargs):
+            chunk, = kwargs['json_data'][0][0]
+            sent_chunks.append(chunk)
+            return SimpleNamespace(status=200, content=json.dumps([[f'<b>译{len(sent_chunks)}</b>']]))
+
+        article = '<blockquote>' + ('你' * 18_000) + '</blockquote>'
+        translated = await google.GoogleTranslator(12, fake_request).translate_html(article, 'DE')
+
+        self.assertEqual(len(sent_chunks), 3)
+        for chunk in sent_chunks:
+            self.assertLessEqual(len(chunk.encode('utf-8')), 20 * 1024)
+            self.assertTrue(chunk.startswith('<blockquote>'))
+            self.assertTrue(chunk.endswith('</blockquote>'))
+        self.assertEqual(sum(chunk.count('你') for chunk in sent_chunks), 18_000)
+        self.assertEqual(translated, '<b>译1</b><b>译2</b><b>译3</b>')
+
+    async def test_rejects_oversized_indivisible_tag_without_a_request(self):
         request = AsyncMock()
-        with self.assertRaisesRegex(google.GoogleTranslationError, '100 KiB'):
-            await google.GoogleTranslator(12, request).translate_html('你' * 18_000, 'DE')
+        oversized_tag = f'<a href="https://example.org/{"a" * (33 * 1024)}">link</a>'
+        with self.assertRaisesRegex(google.GoogleTranslationError, '20 KiB'):
+            await google.GoogleTranslator(12, request).translate_html(oversized_tag, 'DE')
         request.assert_not_awaited()

@@ -20,6 +20,8 @@ from typing_extensions import Final
 from collections.abc import Awaitable
 
 import asyncio
+from functools import partial
+import json
 import aiographfix as aiograph
 import re
 import time
@@ -92,7 +94,10 @@ class Telegraph(aiograph.Telegraph):
         self.last_run = 0
         self._fc_lock = asyncio.Lock()  # lock: wait if exceed flood control
         self._request_lock = asyncio.Lock()  # lock: only one request can be sent at the same time
-        super().__init__(token)
+        super().__init__(
+            token,
+            json_serialize=partial(json.dumps, ensure_ascii=False, separators=(',', ':')),
+        )
 
     async def replace_session(self):
         await self.session.close()
@@ -275,7 +280,7 @@ class TelegraphIfy:
         self.task = env.loop.create_task(self.generate_page())
 
     async def generate_page(self):
-        soup = await run_async(BeautifulSoup, self.html, 'lxml', prefer_pool='thread')
+        soup = await run_async(BeautifulSoup, self.html or '<body></body>', 'lxml', prefer_pool='thread')
         leading_nodes = []
         if self.translated_html:
             fragment = await run_async(BeautifulSoup, self.translated_html, 'lxml', prefer_pool='thread')

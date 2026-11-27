@@ -608,16 +608,30 @@ class PostFormatter:
         if self.enclosure_medium_l:
             html += f"<p>{'<br>'.join(medium.get_multimedia_html() for medium in self.enclosure_medium_l)}</p>"
         try:
-            self.telegraph_link = await tgraph.TelegraphIfy(
-                html,
-                title=self.translated_title or self.title,
-                link=self.link,
-                feed_title=self.feed_title,
-                author=self.author,
-                feed_link=self.feed_link,
-                translated_html=self.translated_html,
-                original_title=self.title if self.translated_title else None,
-            ).telegraph_ify()
+            try:
+                self.telegraph_link = await tgraph.TelegraphIfy(
+                    html,
+                    title=self.translated_title or self.title,
+                    link=self.link,
+                    feed_title=self.feed_title,
+                    author=self.author,
+                    feed_link=self.feed_link,
+                    translated_html=self.translated_html,
+                    original_title=self.title if self.translated_title else None,
+                ).telegraph_ify()
+            except exceptions.TelegraphError as e:
+                if str(e) != 'CONTENT_TOO_BIG' or not self.translated_html:
+                    raise
+                logger.debug(f'Bilingual Telegraph post too big, retrying with translated content only: {self.link}')
+                self.telegraph_link = await tgraph.TelegraphIfy(
+                    '',
+                    title=self.translated_title or self.title,
+                    link=self.link,
+                    feed_title=self.feed_title,
+                    author=self.author,
+                    feed_link=self.feed_link,
+                    translated_html=self.translated_html,
+                ).telegraph_ify()
             return self.telegraph_link
         except exceptions.TelegraphError as e:
             if str(e) == 'CONTENT_TOO_BIG':

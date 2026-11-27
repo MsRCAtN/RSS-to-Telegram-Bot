@@ -256,6 +256,46 @@ class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('href="https://telegra.ph/test">中文标题</a>', notification)
         self.assertNotIn('English &amp; original title', notification)
 
+    async def test_bilingual_telegraph_content_too_big_retries_with_translation_and_source_link_only(self):
+        entry = post.Post(
+            f"<p>{'Original body. ' * 200}</p>",
+            title='Original English Title',
+            feed_title='Original Feed',
+            link='https://example.org/article',
+        )
+        config = build_translation_config('ZH-HANS', 'google')
+
+        async def translate(html, language):
+            if html == 'Original English Title':
+                return '中文标题'
+            return '这是翻译后的长段落。' * 300
+
+        calls = []
+
+        async def create_page(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise tgraph.aiograph.exceptions.TelegraphError('CONTENT_TOO_BIG')
+            return SimpleNamespace(url='https://telegra.ph/translated-only')
+
+        account = SimpleNamespace(create_page=AsyncMock(side_effect=create_page))
+        with (
+            patch.object(translation.env, 'loop', asyncio.get_running_loop()),
+            patch.object(translation._google_translator, 'translate_html', side_effect=translate),
+            patch.object(tgraph, 'apis', SimpleNamespace(get_account=lambda: account)),
+            patch.object(post.MessageDispatcher, 'send_messages', autospec=True) as send,
+        ):
+            await entry.send_formatted_post(user_id=42, content_processors=[config])
+
+        self.assertEqual(len(calls), 2)
+        self.assertIn('Original body.', calls[0]['content'])
+        self.assertNotIn('Original body.', calls[1]['content'])
+        self.assertNotIn('Original English Title', calls[1]['content'])
+        self.assertIn('这是翻译后的长段落。', calls[1]['content'])
+        self.assertIn('<p><a href="https://example.org/article">Source</a></p>', calls[1]['content'])
+        send.assert_awaited_once()
+        self.assertIn('href="https://telegra.ph/translated-only">中文标题</a>', send.await_args.args[0].html)
+
     async def test_provider_selection_keeps_remote_target_in_custom_command(self):
         sub = SimpleNamespace(id=9, content_processors=None)
         with patch.object(customization, 'is_provider_configured', return_value=True, create=True):
