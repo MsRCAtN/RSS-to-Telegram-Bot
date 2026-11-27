@@ -28,7 +28,8 @@ from dataclasses import dataclass
 from .. import web, env
 from .medium import Video, Image, Media, Animation, Audio, UploadedImage
 from .html_node import *
-from .utils import stripNewline, stripLineEnd, isAbsoluteHttpLink, resolve_relative_link, emojify, is_emoticon
+from .utils import stripNewline, stripLineEnd, isAbsoluteHttpLink, resolve_relative_link, emojify, is_emoticon, \
+    decode_data_uri_image
 from ..aio_helper import run_async
 
 convert_table_to_png: Optional[Awaitable]
@@ -125,12 +126,12 @@ class Parser:
             return None
 
         if tag == 'table':
-            rows = soup.findAll('tr')
+            rows = soup.find_all('tr')
             if not rows:
                 return None
             rows_content = []
             for i, row in enumerate(rows):
-                columns = row.findAll(('td', 'th'))
+                columns = row.find_all(('td', 'th'))
                 if len(rows) > 1 and len(columns) > 1:  # allow single-row or single-column tables
                     if env.TABLE_TO_IMAGE and not self.text_only:
                         self.media.add(UploadedImage(convert_table_to_png(str(soup)), 'table.png'))
@@ -184,15 +185,12 @@ class Parser:
 
         if tag == 'code':
             class_ = soup.get('class')
-            if isinstance(class_, list):
-                try:
-                    class_ = next(filter(lambda x: x.startswith('language-'), class_))
-                except StopIteration:
-                    class_ = None
-            elif class_ and isinstance(class_, str) and not class_.startswith('language-'):
-                class_ = f'language-{class_}'
-            else:
-                class_ = None
+            # bs4 returns the classes as a list, a string is only seen for a hand-built tag
+            classes = class_.split() if isinstance(class_, str) else list(class_ or [])
+            class_ = next(filter(lambda x: x.startswith('language-'), classes), None)
+            if class_ is None and len(classes) == 1:
+                # a lone bare class names the language, e.g. <code class="py">
+                class_ = f'language-{classes[0]}'
             return Code(await self._parse_item(soup.children), param=class_)
 
         if tag == 'br':
@@ -210,6 +208,13 @@ class Parser:
         if tag == 'img':
             src, srcset = soup.get('src'), soup.get('srcset')
             if not (src or srcset):
+                return None
+            decoded = None
+            if src and src.startswith('data:') and not is_emoticon(soup, data_uri_is_emoticon=False):
+                decoded = decode_data_uri_image(src)  # the image is embedded, upload it instead of fetching by URL
+            if decoded:
+                data, extension = decoded
+                self.media.add(UploadedImage(data, f'image.{extension}'))
                 return None
             if is_emoticon(soup):
                 alt = soup.get('alt')
@@ -307,7 +312,7 @@ class Parser:
 
         if (ordered := tag == 'ol') or tag in ('ul', 'menu', 'dir'):
             texts = []
-            list_items = soup.findAll('li', recursive=False)
+            list_items = soup.find_all('li', recursive=False)
             if not list_items:
                 return None
             for list_item in list_items:
