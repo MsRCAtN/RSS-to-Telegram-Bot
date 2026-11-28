@@ -15,15 +15,17 @@
 #  along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
+import re
 from typing import Optional
 
 from .. import db
 from ..content_processors import process_post_content
 from ..content_processors.base import ContentProcessingError, ContentProcessorContext
 from ..errors_collection import MediaSendFailErrors
+from .html_node import ImageMarker
 from .html_parser import parse
 from .utils import parse_entry, ensure_plain, logger, Enclosure
-from .post_formatter import AUTO, FORCE_LINK, FORCE_TELEGRAPH, ONLY_MEDIA_NO_CONTENT, PostFormatter
+from .post_formatter import AUTO, DISABLE, FORCE_LINK, FORCE_TELEGRAPH, ONLY_MEDIA_NO_CONTENT, PostFormatter
 from .message import MessageDispatcher
 
 
@@ -39,6 +41,18 @@ async def get_post_from_entry(entry, feed_title: str, feed_link: str = None) -> 
         feed_link=feed_link,
         enclosures=entry_parsed.enclosures
     )
+
+
+def _restore_article_images(article_html: str, source_urls: dict[str, str]) -> str:
+    remaining = source_urls.copy()
+
+    def restore_marker(match: re.Match) -> str:
+        url = remaining.pop(match.group(1), None)
+        return ImageMarker(url).get_html() if url else ''
+
+    # ImageMarker renders every parsed image in this form. Accept only references from the source.
+    article_html = re.sub(r'<img src="([^"]*)">', restore_marker, article_html)
+    return '\n\n'.join(filter(None, (article_html, *(ImageMarker(url).get_html() for url in remaining.values()))))
 
 
 class Post:
@@ -69,7 +83,11 @@ class Post:
         self.feed_link = feed_link
         self.enclosures = enclosures
 
-        self.post_formatter = PostFormatter(
+        self.post_formatter = self._new_formatter()
+
+    def _new_formatter(self, *, translated_html: str = '', translated_title: str = '',
+                       translated_article_html: str = '') -> PostFormatter:
+        return PostFormatter(
             html=self.html,
             title=self.title,
             feed_title=self.feed_title,
@@ -77,7 +95,10 @@ class Post:
             author=self.author,
             tags=self.tags,
             feed_link=self.feed_link,
-            enclosures=self.enclosures
+            enclosures=self.enclosures,
+            translated_html=translated_html,
+            translated_title=translated_title,
+            translated_article_html=translated_article_html,
         )
 
     async def send_formatted_post_according_to_sub(self, sub: db.Sub):
@@ -108,7 +129,9 @@ class Post:
                                        sub_id: Optional[int] = None,
                                        raise_errors: bool = False) -> PostFormatter:
         await self.post_formatter.ensure_parsed()
-        body = self.post_formatter.parsed_html
+        # Short placeholders preserve image positions without sending the image URLs to the provider.
+        source = await parse(self.post_formatter.html, feed_link=self.feed_link, image_markers=True)
+        body = source.html if source.html_tree.get_html(plain=True).strip() else ''
         processed = await process_post_content(
             body.replace('\n', '<br>'),
             self.title,
@@ -118,8 +141,19 @@ class Post:
         )
         if processed:
             translated_body, translated_title = processed
+            translated_article = ''
             try:
                 if translated_body:
+                    article = await parse(
+                        translated_body, feed_link=self.feed_link, text_only=True, image_markers=True,
+                    )
+                    translated_article = _restore_article_images(article.html, source.parser.marker_urls)
+                    source_soup = source.parser.soup
+                    embeds = (
+                        str(source_soup.new_tag(embed.name, src=embed['src']))
+                        for embed in source_soup.find_all(('iframe', 'video'), src=True)
+                    )
+                    translated_article = '\n\n'.join((translated_article, *embeds))
                     translated_body = (
                         await parse(translated_body, feed_link=self.feed_link, text_only=True)
                     ).html
@@ -130,17 +164,10 @@ class Post:
                 logger.warning('Could not parse translated article %s for user %s', self.link, user_id, exc_info=error)
                 return self.post_formatter
             if (not body or translated_body) and (not self.title or translated_title):
-                return PostFormatter(
-                    html=self.html,
-                    title=self.title,
-                    feed_title=self.feed_title,
-                    link=self.link,
-                    author=self.author,
-                    tags=self.tags,
-                    feed_link=self.feed_link,
-                    enclosures=self.enclosures,
+                return self._new_formatter(
                     translated_html=translated_body,
                     translated_title=translated_title,
+                    translated_article_html=translated_article,
                 )
         if raise_errors:
             raise ContentProcessingError('No usable translation was returned')
@@ -206,18 +233,26 @@ class Post:
             style=style,
             display_media=display_media,
         )
+        translated_telegraph_failed = False
         for _ in range(3):
             try:
                 formatted_post_tuple = await formatter.get_formatted_post(**format_options)
-                if send_mode == AUTO and formatter is not self.post_formatter and formatter.telegraph_link is False:
-                    formatter = self.post_formatter
-                    formatted_post_tuple = await formatter.get_formatted_post(**format_options)
+                if not translated_telegraph_failed and formatter is not self.post_formatter \
+                        and formatter.telegraph_link is False:
+                    translated_telegraph_failed = True
+                    if send_mode == AUTO:
+                        # The original body can use the translated title without changing the shared formatter.
+                        formatter = (self._new_formatter(translated_title=formatter.translated_title)
+                                     if formatter.translated_title else self.post_formatter)
+                        formatted_post_tuple = await formatter.get_formatted_post(**format_options)
 
                 if formatted_post_tuple is None:
                     logger.debug(f'Post {self.link} is not sent to user {user_id} due to empty content')
                     return  # skip
 
                 formatted_post, need_media, need_link_preview = formatted_post_tuple
+                if translated_telegraph_failed and formatter.telegraph_link is False and display_media != DISABLE:
+                    need_media = bool(formatter.media)
 
                 message_dispatcher = MessageDispatcher(user_id=user_id,
                                                        html=formatted_post,

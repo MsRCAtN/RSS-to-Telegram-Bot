@@ -86,7 +86,8 @@ class PostFormatter:
                  feed_link: str = None,
                  enclosures: list[utils.Enclosure] = None,
                  translated_html: str = '',
-                 translated_title: str = ''):
+                 translated_title: str = '',
+                 translated_article_html: str = ''):
         """
         :param html: HTML content
         :param title: post title
@@ -95,8 +96,9 @@ class PostFormatter:
         :param author: post author
         :param tags: post tags
         :param feed_link: the url of the feed where the post from
-        :param translated_html: translated body in Telegram HTML
+        :param translated_html: translated body in Telegram HTML, replaces the original body in messages
         :param translated_title: translated title in plain text
+        :param translated_article_html: translated body with the source images and embeds for Telegraph posts
         """
         self.html = html
         self.title = title
@@ -108,6 +110,7 @@ class PostFormatter:
         self.enclosures = enclosures
         self.translated_html = translated_html
         self.translated_title = translated_title
+        self.translated_article_html = translated_article_html
 
         self.parsed: bool = False
         self.html_tree: Optional[HtmlTree] = None
@@ -557,7 +560,7 @@ class PostFormatter:
         parsed = await parse(html=self.html, feed_link=self.feed_link)
         self.html_tree = parsed.html_tree
         self.media = parsed.media
-        self.parsed_html = '\n\n────────\n\n'.join(filter(None, (self.translated_html, parsed.html)))
+        self.parsed_html = self.translated_html or parsed.html
         self.plain_length = get_plain_text_length(self.parsed_html)
         self.html = parsed.parser.html  # use a validated HTML
         self.parsed = True
@@ -604,38 +607,24 @@ class PostFormatter:
         if isinstance(self.telegraph_link, str) or self.telegraph_link is False:
             return self.telegraph_link
 
-        html = self.html
+        # A translated body replaces the original one. Its images are already inside translated_article_html.
+        html = '' if self.translated_html else self.html
         if self.enclosure_medium_l:
             html += f"<p>{'<br>'.join(medium.get_multimedia_html() for medium in self.enclosure_medium_l)}</p>"
         try:
-            try:
-                self.telegraph_link = await tgraph.TelegraphIfy(
-                    html,
-                    title=self.translated_title or self.title,
-                    link=self.link,
-                    feed_title=self.feed_title,
-                    author=self.author,
-                    feed_link=self.feed_link,
-                    translated_html=self.translated_html,
-                    original_title=self.title if self.translated_title else None,
-                ).telegraph_ify()
-            except exceptions.TelegraphError as e:
-                if str(e) != 'CONTENT_TOO_BIG' or not self.translated_html:
-                    raise
-                logger.debug(f'Bilingual Telegraph post too big, retrying with translated content only: {self.link}')
-                self.telegraph_link = await tgraph.TelegraphIfy(
-                    '',
-                    title=self.translated_title or self.title,
-                    link=self.link,
-                    feed_title=self.feed_title,
-                    author=self.author,
-                    feed_link=self.feed_link,
-                    translated_html=self.translated_html,
-                ).telegraph_ify()
+            self.telegraph_link = await tgraph.TelegraphIfy(
+                html,
+                title=self.translated_title or self.title,
+                link=self.link,
+                feed_title=self.feed_title,
+                author=self.author,
+                feed_link=self.feed_link,
+                translated_html=self.translated_article_html or self.translated_html,
+            ).telegraph_ify()
             return self.telegraph_link
         except exceptions.TelegraphError as e:
             if str(e) == 'CONTENT_TOO_BIG':
-                logger.debug(f'Content too big, send a pure link message instead: {self.link}')
+                logger.debug(f'Telegraph content too big: {self.link}')
             else:
                 logger.debug(f'Telegraph API error ({e}): {self.link}')
         except (TimeoutError, asyncio.TimeoutError):

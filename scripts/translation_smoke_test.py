@@ -244,7 +244,7 @@ async def run_bot_api(provider: str, target_lang: str, html: str, chat_id: Optio
         raise RuntimeError('Post formatter returned no message')
 
     await send_bot_api_message(env.TOKEN, chat_id, formatted_post_tuple[0], env.TELEGRAM_PROXY)
-    print(f'Sent bilingual message to {chat_id} via Telegram Bot API')
+    print(f'Sent translated message to {chat_id} via Telegram Bot API')
 
 
 async def run_bot_telethon(provider: str, target_lang: str, html: str, chat_id: Optional[int]):
@@ -301,7 +301,7 @@ async def run_bot_telethon(provider: str, target_lang: str, html: str, chat_id: 
         )
     finally:
         await client.disconnect()
-    print(f'Sent bilingual message to {chat_id}')
+    print(f'Sent translated message to {chat_id}')
 
 
 async def run_smoke(args, body_html: str):

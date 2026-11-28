@@ -15,10 +15,11 @@
 #  along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
+from html import escape
 from typing import Optional, Union
 
 __all__ = ["HtmlTree", "Text", "Link", "Bold", "Italic", "Underline", "Strike", "Blockquote", "Code", "Pre", "Br", "Hr",
-           "ListItem", "OrderedList", "UnorderedList", "TypeTextContent"]
+           "ListItem", "OrderedList", "UnorderedList", "TypeTextContent", "ImageMarker"]
 
 TypeTextContent = Union["Text", str, list["Text"]]
 
@@ -261,6 +262,22 @@ class Hr(TagWithoutParam):
 
     def get_html(self, plain: bool = False):
         return '' if plain else super().get_html()
+
+
+class ImageMarker(Text):
+    """An image position that survives HTML translation without adding to the plain text."""
+
+    def __init__(self, src: str):
+        super().__init__('', src)
+
+    def is_empty(self, allow_whitespace: bool = False):
+        return False
+
+    def get_html(self, plain: bool = False) -> str:
+        return '' if plain else f'<img src="{escape(self.param, quote=True)}">'
+
+    def __bool__(self):
+        return True
 
 
 class ListItem(TagWithoutParam):

@@ -58,11 +58,13 @@ def effective_link(content: TypeTextContent, href: str, base: str = None) -> Uni
 
 
 class Parser:
-    def __init__(self, html: str, feed_link: Optional[str] = None, *, text_only: bool = False):
+    def __init__(self, html: str, feed_link: Optional[str] = None, *, text_only: bool = False,
+                 image_markers: bool = False):
         """
         :param html: HTML content
         :param feed_link: feed link (use for resolve relative urls)
         :param text_only: parse inline formatting without collecting media or fetching embed metadata
+        :param image_markers: generate image placeholders, or retain them when reading a translated fragment
         """
         self.html = html
         self.soup: Optional[BeautifulSoup] = None
@@ -70,6 +72,8 @@ class Parser:
         self.html_tree = HtmlTree('')
         self.feed_link = feed_link
         self.text_only = text_only
+        self.image_markers = image_markers
+        self.marker_urls: dict[str, str] = {}
         self.parsed = False
         self._parse_item_count = 0
 
@@ -123,6 +127,8 @@ class Parser:
         if tag is None or tag == 'script':
             return None
         if self.text_only and tag in {'iframe', 'img', 'audio', 'video'}:
+            if self.image_markers and tag == 'img' and (src := soup.get('src')):
+                return ImageMarker(src)
             return None
 
         if tag == 'table':
@@ -133,7 +139,7 @@ class Parser:
             for i, row in enumerate(rows):
                 columns = row.find_all(('td', 'th'))
                 if len(rows) > 1 and len(columns) > 1:  # allow single-row or single-column tables
-                    if env.TABLE_TO_IMAGE and not self.text_only:
+                    if env.TABLE_TO_IMAGE and not self.text_only and not self.image_markers:
                         self.media.add(UploadedImage(convert_table_to_png(str(soup)), 'table.png'))
                     return None
                 for j, column in enumerate(columns):  # transpose single-row tables into single-column tables
@@ -200,6 +206,8 @@ class Parser:
             text = await self._parse_item(soup.children)
             if not text or text.is_empty():
                 return None
+            if self.image_markers and not text.get_html(plain=True).strip():
+                return text
             href = soup.get("href")
             if not href:
                 return None
@@ -258,6 +266,14 @@ class Parser:
                     is_gif = True
                 multi_src.append(_src)
             if multi_src:
+                if self.image_markers:
+                    primary_src = resolve_relative_link(self.feed_link, src)
+                    marker_url = next(filter(isAbsoluteHttpLink, (primary_src, *multi_src)), None)
+                    if not marker_url:
+                        return None
+                    marker = f'rsstt-img-{len(self.marker_urls)}'
+                    self.marker_urls[marker] = marker_url
+                    return ImageMarker(marker)
                 self.media.add(Animation(multi_src) if is_gif else Image(multi_src))
             return None
 
@@ -365,12 +381,13 @@ class Parsed:
     parser: Parser
 
 
-async def parse(html: str, feed_link: Optional[str] = None, *, text_only: bool = False):
+async def parse(html: str, feed_link: Optional[str] = None, *, text_only: bool = False, image_markers: bool = False):
     """
     :param html: HTML content
     :param feed_link: feed link (use for resolve relative urls)
     :param text_only: parse inline formatting without collecting media or fetching embed metadata
+    :param image_markers: generate image placeholders, or retain them when reading a translated fragment
     """
-    parser = Parser(html=html, feed_link=feed_link, text_only=text_only)
+    parser = Parser(html=html, feed_link=feed_link, text_only=text_only, image_markers=image_markers)
     await parser.parse()
     return Parsed(html_tree=parser.html_tree, media=parser.media, html=parser.get_parsed_html(), parser=parser)

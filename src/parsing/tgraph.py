@@ -230,34 +230,42 @@ def _translated_article_nodes(fragment: BeautifulSoup) -> list:
     # Telegram HTML uses newlines for paragraphs. Telegraph needs actual paragraph nodes.
     nodes = []
     paragraph = fragment.new_tag('p')
+
+    def flush_paragraph():
+        nonlocal paragraph
+        if paragraph.get_text(strip=True):
+            nodes.append(paragraph)
+        paragraph = fragment.new_tag('p')
+
     for node in list((fragment.body or fragment).children):
         if isinstance(node, NavigableString):
             for part in re.split(r'(\n\n|\n)', str(node)):
                 if part == '\n\n':
-                    if paragraph.get_text(strip=True):
-                        nodes.append(paragraph)
-                    paragraph = fragment.new_tag('p')
+                    flush_paragraph()
                 elif part == '\n':
                     if paragraph.contents:
                         paragraph.append(fragment.new_tag('br'))
                 elif part:
                     paragraph.append(part)
-        elif node.name in {'blockquote', 'pre'}:
-            if paragraph.get_text(strip=True):
-                nodes.append(paragraph)
-            paragraph = fragment.new_tag('p')
+        elif node.name in {'blockquote', 'iframe', 'pre', 'video'}:
+            flush_paragraph()
             nodes.append(node)
+        elif node.name == 'img' or (node.find('img') and not node.get_text(strip=True)):
+            # Image markers (kept through translation) and image-only links become standalone figures.
+            flush_paragraph()
+            for image in ([node] if node.name == 'img' else node.find_all('img')):
+                figure = fragment.new_tag('figure')
+                figure.append(image.extract())
+                nodes.append(figure)
         else:
             paragraph.append(node)
-    if paragraph.get_text(strip=True):
-        nodes.append(paragraph)
+    flush_paragraph()
     return nodes
 
 
 class TelegraphIfy:
     def __init__(self, html: str = None, title: str = None, link: str = None, feed_title: str = None,
-                 author: str = None, feed_link: str = None, *, translated_html: str = '',
-                 original_title: Optional[str] = None):
+                 author: str = None, feed_link: str = None, *, translated_html: str = ''):
         self.retries = 0
 
         if not apis:
@@ -270,7 +278,6 @@ class TelegraphIfy:
         self.author = author
         self.feed_link = feed_link
         self.translated_html = translated_html
-        self.original_title = original_title
 
         self.telegraph_author = None
         self.telegraph_author_url = None
@@ -283,13 +290,10 @@ class TelegraphIfy:
         soup = await run_async(BeautifulSoup, self.html or '<body></body>', 'lxml', prefer_pool='thread')
         leading_nodes = []
         if self.translated_html:
-            fragment = await run_async(BeautifulSoup, self.translated_html, 'lxml', prefer_pool='thread')
+            # html.parser keeps top-level text and images as siblings. lxml would wrap a leading text run in an
+            # implied <p>, which hides the paragraph breaks and image positions from _translated_article_nodes().
+            fragment = await run_async(BeautifulSoup, self.translated_html, 'html.parser', prefer_pool='thread')
             leading_nodes = _translated_article_nodes(fragment)
-        if self.original_title:
-            # The sanitizer maps the source heading to Telegraph's supported h3.
-            subtitle = soup.new_tag('h1')
-            subtitle.string = self.original_title
-            leading_nodes.append(subtitle)
         body = soup.body or soup
         for node in reversed(leading_nodes):
             body.insert(0, node)
