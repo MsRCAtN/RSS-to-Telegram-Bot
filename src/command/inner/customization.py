@@ -21,10 +21,11 @@ from collections.abc import Iterable
 from itertools import chain
 from telethon import Button
 from telethon.tl.types import KeyboardButtonCallback
+from tortoise.transactions import in_transaction
 
 from ... import db, env
 from ...content_processors import summarize_processor_chain
-from ...content_processors.base import ContentProcessorConfigError
+from ...content_processors.base import ContentProcessorConfigError, ProcessorChain, ProcessorConfig
 from ...content_processors.translation import DEFAULT_PROVIDER, PROVIDER_CHOICES, TYPE as TRANSLATION, \
     build_translation_config, is_provider_configured, parse_translation_config
 from ...i18n import i18n
@@ -570,16 +571,33 @@ async def set_sub_hashtags(sub: db.Sub, hashtags: Union[Iterable[str], str, None
     return sub
 
 
-async def _save_sub_translation(sub: db.Sub, translation_config: Optional[dict]) -> db.Sub:
-    processors = [
-        config for config in (sub.content_processors or [])
-        if isinstance(config, dict) and config.get('type') != TRANSLATION
-    ]
+def _is_translation(config: object) -> bool:
+    return isinstance(config, dict) and config.get('type') == TRANSLATION
+
+
+def _replace_translation(processors: Optional[ProcessorChain],
+                         translation_config: Optional[ProcessorConfig]) -> Optional[ProcessorChain]:
+    result = []
+    for config in processors or ():
+        if _is_translation(config):
+            if translation_config is not None:
+                result.append(translation_config)
+                translation_config = None
+        else:
+            result.append(config)
     if translation_config is not None:
-        processors.append(translation_config)
-    if sub.content_processors != (new_processors := processors or None):
-        sub.content_processors = new_processors
-        await sub.save(update_fields=['content_processors'])
+        result.append(translation_config)
+    return result or None
+
+
+async def _save_sub_translation(sub: db.Sub, translation_config: Optional[ProcessorConfig]) -> db.Sub:
+    async with in_transaction() as connection:
+        current = await db.Sub.filter(id=sub.id, user_id=sub.user_id).using_db(connection).select_for_update().get()
+        new_processors = _replace_translation(current.content_processors, translation_config)
+        if current.content_processors != new_processors:
+            current.content_processors = new_processors
+            await current.save(using_db=connection, update_fields=['content_processors'])
+    sub.content_processors = new_processors
     return sub
 
 
@@ -589,3 +607,53 @@ async def set_sub_translation(sub: db.Sub, target_lang: str, provider: str = DEF
 
 async def unset_sub_translation(sub: db.Sub) -> db.Sub:
     return await _save_sub_translation(sub, None)
+
+
+def _bulk_translation_subs(user_id: int, scope: str):
+    subs = db.Sub.filter(user_id=user_id)
+    if scope == 'selected':
+        return subs
+    if scope in ('all', 'untranslated'):
+        return subs.filter(state=1)
+    raise ValueError(f'Invalid bulk translation scope: {scope}')
+
+
+async def preview_bulk_translation(
+        user_id: int, scope: str, selected_ids: set[int], config: ProcessorConfig,
+) -> tuple[dict[int, Optional[ProcessorChain]], int]:
+    subs = _bulk_translation_subs(user_id, scope)
+    if scope == 'selected':
+        subs = subs.filter(id__in=selected_ids)
+
+    previous_processors = {}
+    overwrite_count = 0
+    for sub_id, processors in await subs.values_list('id', 'content_processors'):
+        has_translation = any(_is_translation(item) for item in processors or ())
+        if scope == 'untranslated' and has_translation:
+            continue
+        if processors != _replace_translation(processors, config):
+            previous_processors[sub_id] = processors
+            overwrite_count += has_translation
+    return previous_processors, overwrite_count
+
+
+async def apply_bulk_translation(
+        user_id: int, scope: str, config: ProcessorConfig, previous_processors: dict[int, Optional[ProcessorChain]],
+) -> int:
+    subs = _bulk_translation_subs(user_id, scope).filter(id__in=previous_processors)
+    if not previous_processors:
+        return 0
+
+    async with in_transaction() as connection:
+        changed = []
+        for sub in await subs.using_db(connection).order_by('id').select_for_update():
+            processors = sub.content_processors
+            if processors != previous_processors[sub.id]:
+                continue
+            if scope == 'untranslated' and any(_is_translation(item) for item in processors or ()):
+                continue
+            new_processors = _replace_translation(processors, config)
+            if processors != new_processors:
+                sub.content_processors = new_processors
+                changed.append(sub)
+        return await db.Sub.bulk_update(changed, ['content_processors'], using_db=connection) if changed else 0

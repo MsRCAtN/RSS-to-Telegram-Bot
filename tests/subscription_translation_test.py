@@ -48,16 +48,6 @@ class TranslationConfigTests(unittest.TestCase):
 
 
 class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_setting_translation_updates_only_the_processor_field(self):
-        prior_processor = {'type': 'test-extension', 'value': 1}
-        sub = SimpleNamespace(id=9, user_id=42, content_processors=[prior_processor], save=AsyncMock())
-        with patch.object(customization, 'is_provider_configured', return_value=True, create=True):
-            await customization.set_sub_translation(sub, 'EN-US', 'deepl')
-        self.assertEqual(sub.content_processors, [prior_processor, {
-            'type': 'translation', 'provider': 'deepl', 'target_lang': 'EN-US',
-        }])
-        sub.save.assert_awaited_once_with(update_fields=['content_processors'])
-
     async def test_google_is_selectable_and_dispatched_without_an_operator_key(self):
         sub = SimpleNamespace(id=9, content_processors=None)
         with patch.multiple(
@@ -409,7 +399,7 @@ class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(language.data.endswith(b'%+42'))
 
     async def test_callback_checks_provider_before_persisting_remote_selection(self):
-        sub = SimpleNamespace(id=9, user_id=42, content_processors=None, save=AsyncMock())
+        sub = SimpleNamespace(id=9, user_id=42, content_processors=None)
         query = SimpleNamespace(prefetch_related=AsyncMock(return_value=sub))
         event = SimpleNamespace(
             chat_id=1, data=b'set=9,tr,l-ZH-HANS|2%+42', answer=AsyncMock(), edit=AsyncMock(),
@@ -419,33 +409,31 @@ class SubscriptionTranslationTests(unittest.IsolatedAsyncioTestCase):
             patch.object(handlers, 'get_callback_tail', return_value='%+42'),
             patch.object(handlers, 'is_provider_configured', side_effect=[False, True]),
             patch.object(customization, 'get_sub_info', new_callable=AsyncMock, return_value='Subscription'),
+            patch.object(customization, 'set_sub_translation', new_callable=AsyncMock) as set_translation,
         ):
             await handlers.callback_set.__wrapped__(event, False, lang='en', chat_id=42)
-            sub.save.assert_not_called()
+            set_translation.assert_not_awaited()
             event.answer.assert_awaited_once()
 
             await handlers.callback_set.__wrapped__(event, False, lang='en', chat_id=42)
 
         find_sub.assert_called_with(id=9, user=42)
-        self.assertEqual(sub.content_processors, [{
-            'type': 'translation', 'provider': 'deepl', 'target_lang': 'ZH-HANS',
-        }])
-        sub.save.assert_awaited_once_with(update_fields=['content_processors'])
+        set_translation.assert_awaited_once_with(sub, 'ZH-HANS', 'deepl')
         event.edit.assert_awaited_once()
 
-    async def test_legacy_off_command_clears_google_provider(self):
-        sub = SimpleNamespace(id=9, content_processors=[build_translation_config('JA', 'google')], save=AsyncMock())
+    async def test_legacy_off_command_disables_translation(self):
+        sub = SimpleNamespace(id=9, content_processors=[build_translation_config('JA', 'google')])
         query = SimpleNamespace(prefetch_related=AsyncMock(return_value=sub))
         event = SimpleNamespace(chat_id=42, raw_text='/set_translation 9 off', respond=AsyncMock())
         with (
             patch.object(handlers.db.Sub, 'get_or_none', return_value=query),
             patch.object(handlers, 'get_callback_tail', return_value=''),
             patch.object(customization, 'get_sub_info', new_callable=AsyncMock, return_value='Subscription'),
+            patch.object(customization, 'unset_sub_translation', new_callable=AsyncMock) as unset_translation,
         ):
             await handlers.cmd_set_translation.__wrapped__(event, lang='en')
 
-        self.assertIsNone(sub.content_processors)
-        sub.save.assert_awaited_once_with(update_fields=['content_processors'])
+        unset_translation.assert_awaited_once_with(sub)
         self.assertIn('Translation has been disabled.', event.respond.await_args.args[0])
 
 

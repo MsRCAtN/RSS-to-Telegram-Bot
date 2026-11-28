@@ -60,6 +60,8 @@ When upgrading from the former Google translation branch, keep its `TRANSLATION_
 | `DEEPL_API_URL`              | DeepL translate endpoint. Set this only if automatic free/pro endpoint detection is wrong.   | `https://api-free.deepl.com/v2/translate` | `api-free` for `:fx` keys, otherwise `api` |
 | `DEEPL_TAG_HANDLING_VERSION` | DeepL HTML tag handling version.                                                            | `v2`                                      | DeepL API default                          |
 
+Set the OpenAI-compatible provider's base URL, model, and API key in the deployment `.env`. The bot must receive these variables in its environment or read the file from its configuration directory. Telegram only selects the configured provider and target language.
+
 For local manual runs, `.env` also supports a legacy format with the OpenAI-compatible translation key on the first line and an optional `TOKEN` on the second line. Within one file, named `KEY=VALUE` entries take precedence over raw lines. A later file can replace the earlier translation key using either `OPENAI_COMPAT_TRANSLATION_API_KEY` or `DEEPSEEK_API_KEY`. If both are populated in the same file, `OPENAI_COMPAT_TRANSLATION_API_KEY` takes precedence.
 
 The smoke test defaults to `openai-compatible`. Set the provider's API key, base URL, and model before running it. For DeepL, set `DEEPL_AUTH_KEY` and pass `--provider deepl`.

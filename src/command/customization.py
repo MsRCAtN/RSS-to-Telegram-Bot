@@ -20,6 +20,7 @@ from typing import Union, Optional
 from telethon import Button
 
 from . import inner, misc
+from .bulk_translation import bulk_translation_button
 from .types import *
 from .utils import command_gatekeeper, parse_command, parse_customization_callback_data, parse_callback_data_with_page, \
     escape_html, parse_command_get_sub_or_user_and_param, get_callback_tail
@@ -63,6 +64,7 @@ async def cmd_set_or_callback_get_set_page(
             get_page_callback='get_set_page',
             tail=callback_tail,
         )
+        buttons = ((bulk_translation_button(lang, page, callback_tail),), *(buttons or ()))
 
     await (
         event.edit(msg, buttons=buttons)

@@ -228,6 +228,8 @@ async def pre():
                           events.CallbackQuery(pattern=rf'^get_deactivate_page\|\d+{callback_target_matcher}$'))
     bot.add_event_handler(command.customization.cmd_set_or_callback_get_set_page,
                           events.CallbackQuery(pattern=rf'^get_set_page\|\d+{callback_target_matcher}$'))
+    bot.add_event_handler(command.bulk_translation.callback_bulk_translation,
+                          events.CallbackQuery(pattern=command.bulk_translation.CALLBACK_PATTERN))
     bot.add_event_handler(partial(command.customization.callback_set, set_user_default=False),
                           events.CallbackQuery(
                               pattern=rf'^set(=\d+(,\w+(,[\w-]+)?)?)?(\|\d+)?{callback_target_matcher}$'))
